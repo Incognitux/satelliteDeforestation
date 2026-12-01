@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ForestWatch — India Forest Cover</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="map"></div>
+  <div id="left-pane" class="hidden">
+    <div class="pane-header">
+      <h2 id="pane-title">Forest Metrics</h2>
+      <button id="close-pane" aria-label="Close pane">×</button>
+    </div>
+    <div id="search-box" class="search-container">
+      <input type="text" id="search-input" placeholder="Search states..." aria-label="Search states">
+      <div id="search-results" class="search-results hidden"></div>
+    </div>
+    <div id="pane-content">
+      <!-- Metrics and chart will be injected here -->
+      <p class="placeholder">Click a state on the map to see forest metrics.</p>
+    </div>
+  </div>
+  <div id="route-tool" class="hidden">
+    <div class="route-header">
+      <h3>Eco-Friendly Route</h3>
+      <button id="close-route" aria-label="Close route tool">×</button>
+    </div>
+    <div class="route-inputs">
+      <div class="input-group">
+        <label for="start-point">Start</label>
+        <input type="text" id="start-point" placeholder="Click on map or enter lat,lon" readonly>
+      </div>
+      <div class="input-group">
+        <label for="end-point">Destination</label>
+        <input type="text" id="end-point" placeholder="Click on map or enter lat,lon" readonly>
+      </div>
+      <button id="generate-route" class="btn-primary" disabled>Generate Route</button>
+      <button id="clear-route" class="btn-secondary" disabled>Clear</button>
+    </div>
+    <div id="route-results" class="hidden"></div>
+  </div>
+  <button id="toggle-route" class="fab" title="Eco-Friendly Route">🛤️</button>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

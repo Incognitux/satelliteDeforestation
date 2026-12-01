@@ -1,0 +1,48 @@
+# Earth Engine credentials and config
+*.json
+!package.json
+!tsconfig.json
+private/
+.secrets/
+*credentials*
+*service-account*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+!notebooks/*.ipynb
+
+# Data - large rasters stay in GEE or git-ignored
+data/*.tif
+data/*.tiff
+data/*.geotiff
+data/*.img
+data/*.hdf
+data/*.nc
+data/*.h5
+data/*.nc4
+data/*.he5
+data/*.zip
+data/*.tar.gz
+data/*.rar
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
