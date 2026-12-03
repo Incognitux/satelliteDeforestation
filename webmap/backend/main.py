@@ -323,7 +323,8 @@ async def generate_route(request: RouteRequest):
             end=request.end,
             corridor_width_m=1000,
             year=2024,
-            cost_weights=None  # Use default forest-only cost for MVP
+            cost_weights=None,  # Use default forest-only cost for MVP
+            infrastructure_type=request.infrastructure_type  # "road" or "rail"
         )
 
         return JSONResponse(content=result)

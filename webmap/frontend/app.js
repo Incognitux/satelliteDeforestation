@@ -42,7 +42,8 @@ const state = {
     routeMode: false, // true when placing start/end points
     placingPoint: null, // 'start' or 'end'
     selectedState: null,
-    selectedDistrict: null
+    selectedDistrict: null,
+    layerToolOpen: false
   },
   data: {
     states: null,
@@ -153,7 +154,14 @@ async function loadStateBoundaries() {
 
     const statesLayer = L.geoJSON(geojson, {
       style: stateStyle,
-      onEachFeature: onEachStateFeature
+      onEachFeature: (feature, layer) => {
+        onEachStateFeature(feature, layer);
+        // Add click handler for layer info
+        layer.on('click', (e) => {
+          showLayerInfo('state', feature);
+          e.originalEvent.stopPropagation();
+        });
+      }
     }).addTo(state.map);
 
     state.layers.states = statesLayer;
@@ -254,7 +262,14 @@ async function loadDistrictBoundaries(stateName) {
 
     const districtsLayer = L.geoJSON(geojson, {
       style: districtStyle,
-      onEachFeature: onEachDistrictFeature
+      onEachFeature: (feature, layer) => {
+        onEachDistrictFeature(feature, layer);
+        // Add click handler for layer info
+        layer.on('click', (e) => {
+          showLayerInfo('district', feature);
+          e.originalEvent.stopPropagation();
+        });
+      }
     }).addTo(state.map);
 
     state.layers.districts = districtsLayer;
@@ -262,6 +277,11 @@ async function loadDistrictBoundaries(stateName) {
 
     // Update search with districts
     updateSearchWithDistricts(geojson.features);
+
+    // Refresh layer click handlers if layer tool is open
+    if (state.ui.layerToolOpen) {
+      refreshLayerClickHandlers();
+    }
 
   } catch (error) {
     console.error('Error loading district boundaries:', error);
@@ -896,6 +916,7 @@ function updateGenerateButton() {
 async function generateRoute() {
   const startInput = document.getElementById('start-point');
   const endInput = document.getElementById('end-point');
+  const infraSelect = document.getElementById('infrastructure-type');
   const generateBtn = document.getElementById('generate-route');
   const resultsDiv = document.getElementById('route-results');
 
@@ -916,7 +937,8 @@ async function generateRoute() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         start: [startLng, startLat], // GeoJSON: [lon, lat]
-        end: [endLng, endLat]
+        end: [endLng, endLat],
+        infrastructure_type: infraSelect.value
       })
     });
 
@@ -964,6 +986,16 @@ function renderRoute(routeData, type) {
       dashArray: dashArray,
       lineCap: 'round',
       lineJoin: 'round'
+    },
+    onEachFeature: (feature, layer) => {
+      // Add type property for identification
+      feature.properties = feature.properties || {};
+      feature.properties.type = type;
+      // Click handler for layer info
+      layer.on('click', (e) => {
+        showLayerInfo('route', feature);
+        e.originalEvent.stopPropagation();
+      });
     }
   }).addTo(state.map);
 
@@ -975,6 +1007,14 @@ function renderRoute(routeData, type) {
     state.map.fitBounds(bounds, { padding: [50, 50], maxZoom: 12 });
   } else if (state.layers[layerKey]) {
     state.map.fitBounds(state.layers[layerKey].getBounds(), { padding: [50, 50], maxZoom: 12 });
+  }
+
+  // Show route layers group in layer control
+  document.getElementById('route-layers-group').style.display = 'block';
+  if (type === 'eco') {
+    document.getElementById('layer-eco-route').checked = true;
+  } else {
+    document.getElementById('layer-direct-route').checked = true;
   }
 }
 
@@ -1004,7 +1044,7 @@ function showRouteComparison(comparison) {
         <div class="route-metric"><span class="label">Est. Impact</span><span class="value">${direct.impactScore || '—'}</span></div>
       </div>
     </div>
-    <div style="margin-top: 12px; padding: 10px; background: #e8f5e9; border-radius: 6px; font-size: 0.85rem; color: #1b4d36;">
+    <div class="route-savings">
       <strong>Savings:</strong> ${comparison.savings?.forestHa?.toLocaleString() || '—'} ha less forest crossed
       (${comparison.savings?.percentReduction?.toFixed(1) || '—'}% reduction)
     </div>
@@ -1048,6 +1088,188 @@ function clearRoute() {
 
   // Hide results
   document.getElementById('route-results').classList.add('hidden');
+
+  // Hide route layers group in layer control
+  document.getElementById('route-layers-group').style.display = 'none';
+  document.getElementById('layer-eco-route').checked = false;
+  document.getElementById('layer-direct-route').checked = false;
+}
+
+// ============================================
+// Layer Control (F1: Interactive Report View)
+// ============================================
+function initLayerTool() {
+  const toggleBtn = document.getElementById('toggle-layers');
+  const layerTool = document.getElementById('layer-tool');
+  const closeBtn = document.getElementById('close-layers');
+
+  toggleBtn.addEventListener('click', () => {
+    state.ui.layerToolOpen = !state.ui.layerToolOpen;
+    layerTool.classList.toggle('hidden', !state.ui.layerToolOpen);
+    toggleBtn.classList.toggle('active', state.ui.layerToolOpen);
+  });
+
+  closeBtn.addEventListener('click', () => {
+    state.ui.layerToolOpen = false;
+    layerTool.classList.add('hidden');
+    toggleBtn.classList.remove('active');
+  });
+
+  // Base layer toggle
+  document.getElementById('layer-base').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      state.layers.base.addTo(state.map);
+    } else {
+      state.map.removeLayer(state.layers.base);
+    }
+  });
+
+  // Forest cover layer toggle
+  document.getElementById('layer-forest').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      state.layers.forestCover.addTo(state.map);
+    } else {
+      state.map.removeLayer(state.layers.forestCover);
+    }
+  });
+
+  // States layer toggle
+  document.getElementById('layer-states').addEventListener('change', (e) => {
+    if (e.target.checked && state.layers.states) {
+      state.layers.states.addTo(state.map);
+    } else if (state.layers.states) {
+      state.map.removeLayer(state.layers.states);
+    }
+  });
+
+  // Districts layer toggle
+  document.getElementById('layer-districts').addEventListener('change', (e) => {
+    if (e.target.checked && state.layers.districts) {
+      state.layers.districts.addTo(state.map);
+    } else if (state.layers.districts) {
+      state.map.removeLayer(state.layers.districts);
+    }
+  });
+
+  // Eco route layer toggle
+  document.getElementById('layer-eco-route').addEventListener('change', (e) => {
+    if (e.target.checked && state.layers.route) {
+      state.layers.route.addTo(state.map);
+    } else if (state.layers.route) {
+      state.map.removeLayer(state.layers.route);
+    }
+  });
+
+  // Direct route layer toggle
+  document.getElementById('layer-direct-route').addEventListener('change', (e) => {
+    if (e.target.checked && state.layers.routeDirect) {
+      state.layers.routeDirect.addTo(state.map);
+    } else if (state.layers.routeDirect) {
+      state.map.removeLayer(state.layers.routeDirect);
+    }
+  });
+
+  // Add click handlers for layers to show info
+  setupLayerClickHandlers();
+}
+
+function setupLayerClickHandlers() {
+  // States layer - click to show info
+  if (state.layers.states) {
+    state.layers.states.eachLayer(layer => {
+      layer.on('click', (e) => {
+        showLayerInfo('state', layer.feature);
+        e.originalEvent.stopPropagation();
+      });
+    });
+  }
+
+  // Districts layer - click to show info
+  if (state.layers.districts) {
+    state.layers.districts.eachLayer(layer => {
+      layer.on('click', (e) => {
+        showLayerInfo('district', layer.feature);
+        e.originalEvent.stopPropagation();
+      });
+    });
+  }
+
+  // Route layers - click to show comparison info
+  if (state.layers.route) {
+    state.layers.route.on('click', (e) => {
+      showLayerInfo('route', state.layers.route.feature || { properties: { type: 'eco' } });
+      e.originalEvent.stopPropagation();
+    });
+  }
+  if (state.layers.routeDirect) {
+    state.layers.routeDirect.on('click', (e) => {
+      showLayerInfo('route', state.layers.routeDirect.feature || { properties: { type: 'direct' } });
+      e.originalEvent.stopPropagation();
+    });
+  }
+}
+
+function showLayerInfo(type, feature) {
+  const infoDiv = document.getElementById('layer-info');
+  const name = feature.properties.ADM1_NAME || feature.properties.ADM2_NAME ||
+               feature.properties.NAME_1 || feature.properties.NAME_2 || 'Unknown';
+
+  let html = '';
+
+  if (type === 'state' || type === 'district') {
+    html = `
+      <div class="layer-detail">
+        <h5>${name} (${type === 'state' ? 'State' : 'District'})</h5>
+        <div class="detail-row">
+          <span class="detail-label">Click for metrics</span>
+          <span class="detail-value">→</span>
+        </div>
+        <p style="margin-top: 8px; font-size: 0.8rem; color: #666;">
+          Click on the map to load forest metrics for this region
+        </p>
+      </div>
+    `;
+  } else if (type === 'route') {
+    // Get route comparison data from the route results
+    const resultsDiv = document.getElementById('route-results');
+    const isEco = feature.properties?.type === 'eco';
+    const routeType = isEco ? 'eco' : 'direct';
+
+    // Try to extract metrics from the displayed comparison
+    const ecoMetric = resultsDiv.querySelector('.route-option.eco .route-metric:nth-child(2) .value');
+    const directMetric = resultsDiv.querySelector('.route-option.direct .route-metric:nth-child(2) .value');
+    const ecoDist = resultsDiv.querySelector('.route-option.eco .route-metric:nth-child(1) .value');
+    const directDist = resultsDiv.querySelector('.route-option.direct .route-metric:nth-child(1) .value');
+
+    const forestCrossed = isEco ? (ecoMetric?.textContent || '—') : (directMetric?.textContent || '—');
+    const distance = isEco ? (ecoDist?.textContent || '—') : (directDist?.textContent || '—');
+
+    html = `
+      <div class="layer-detail">
+        <h5>${isEco ? '🌿 Eco-Friendly Route' : '📏 Direct Route'}</h5>
+        <div class="detail-row">
+          <span class="detail-label">Distance</span>
+          <span class="detail-value">${distance}</span>
+        </div>
+        <div class="detail-row">
+          <span class="detail-label">Forest Crossed</span>
+          <span class="detail-value">${forestCrossed}</span>
+        </div>
+        <p style="margin-top: 8px; font-size: 0.8rem; color: #666;">
+          Toggle visibility in the layer list above
+        </p>
+      </div>
+    `;
+  } else {
+    html = `<p class="placeholder">No details available for this layer</p>`;
+  }
+
+  infoDiv.innerHTML = html;
+}
+
+// Update setupLayerClickHandlers when layers are added/removed
+function refreshLayerClickHandlers() {
+  setupLayerClickHandlers();
 }
 
 // ============================================
@@ -1072,6 +1294,9 @@ function initUI() {
 
   // Route tool
   initRouteTool();
+
+  // Layer tool
+  initLayerTool();
 
   // Handle window resize for chart
   window.addEventListener('resize', () => {

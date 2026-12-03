@@ -28,6 +28,51 @@
       <h3>Eco-Friendly Route</h3>
       <button id="close-route" aria-label="Close route tool">×</button>
     </div>
+  </div>
+  <div id="layer-tool" class="hidden">
+    <div class="route-header">
+      <h3>Layer Control</h3>
+      <button id="close-layers" aria-label="Close layer tool">×</button>
+    </div>
+    <div class="route-inputs" id="layer-controls">
+      <div class="input-group">
+        <label>Base Layers</label>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-base" checked>
+          <span class="layer-label">OpenStreetMap</span>
+        </div>
+      </div>
+      <div class="input-group">
+        <label>Overlay Layers</label>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-forest" data-layer="forestCover">
+          <span class="layer-label">Forest Cover (2024)</span>
+        </div>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-states" checked data-layer="states">
+          <span class="layer-label">State Boundaries</span>
+        </div>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-districts" data-layer="districts">
+          <span class="layer-label">District Boundaries</span>
+        </div>
+      </div>
+      <div class="input-group" id="route-layers-group" style="display: none;">
+        <label>Route Layers</label>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-eco-route" data-layer="route">
+          <span class="layer-label">🌿 Eco-Friendly Route</span>
+        </div>
+        <div class="layer-toggle">
+          <input type="checkbox" id="layer-direct-route" data-layer="routeDirect">
+          <span class="layer-label">📏 Direct Route</span>
+        </div>
+      </div>
+      <div class="layer-info" id="layer-info">
+        <p class="placeholder">Click a layer on the map to see details</p>
+      </div>
+    </div>
+  </div>
     <div class="route-inputs">
       <div class="input-group">
         <label for="start-point">Start</label>
@@ -37,12 +82,20 @@
         <label for="end-point">Destination</label>
         <input type="text" id="end-point" placeholder="Click on map or enter lat,lon" readonly>
       </div>
+      <div class="input-group">
+        <label for="infrastructure-type">Infrastructure Type</label>
+        <select id="infrastructure-type">
+          <option value="road">🛣️ Road</option>
+          <option value="rail">🚂 Railway</option>
+        </select>
+      </div>
       <button id="generate-route" class="btn-primary" disabled>Generate Route</button>
       <button id="clear-route" class="btn-secondary" disabled>Clear</button>
     </div>
     <div id="route-results" class="hidden"></div>
   </div>
   <button id="toggle-route" class="fab" title="Eco-Friendly Route">🛤️</button>
+  <button id="toggle-layers" class="fab" style="bottom: 96px;" title="Layer Control">🗂️</button>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/static/app.js"></script>
 </body>

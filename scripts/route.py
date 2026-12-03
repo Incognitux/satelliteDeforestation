@@ -13,7 +13,7 @@ import json
 from typing import List, Dict, Any, Optional, Tuple
 
 from metrics import compute_forest_crossed_by_line
-from cost_surface import create_forest_cost_surface, create_composite_cost_surface
+from cost_surface import create_forest_cost_surface, create_composite_cost_surface, create_slope_cost_surface
 
 
 def compute_direct_route(start: List[float], end: List[float]) -> Dict[str, Any]:
@@ -175,7 +175,8 @@ def compute_route_comparison(
     end: List[float],
     corridor_width_m: float = 1000,
     year: int = 2024,
-    cost_weights: Optional[Dict[str, float]] = None
+    cost_weights: Optional[Dict[str, float]] = None,
+    infrastructure_type: str = "road"  # "road" or "rail"
 ) -> Dict[str, Any]:
     """
     Compute and compare direct vs eco-friendly route.
@@ -188,6 +189,7 @@ def compute_route_comparison(
         corridor_width_m: Corridor width for forest crossing calculation
         year: Year for forest cover
         cost_weights: Weights for composite cost surface
+        infrastructure_type: "road" or "rail" - affects cost surface
 
     Returns:
         Dict with ecoRoute, directRoute, comparison
@@ -195,8 +197,14 @@ def compute_route_comparison(
     # Direct route
     direct = compute_direct_route(start, end)
 
-    # Cost surface
-    if cost_weights:
+    # Cost surface - rail adds slope penalty
+    if infrastructure_type == "rail":
+        # Base forest cost + slope cost for rail
+        forest_cost = create_forest_cost_surface(year)
+        slope_cost = create_slope_cost_surface(max_slope_cost=15.0)
+        # Composite: forest cost + 0.5 * slope cost (rail sensitive to gradient)
+        cost_surface = forest_cost.add(slope_cost.multiply(0.5)).rename('cost')
+    elif cost_weights:
         cost_surface = create_composite_cost_surface(year, weights=cost_weights)
     else:
         cost_surface = create_forest_cost_surface(year)

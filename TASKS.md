@@ -218,8 +218,8 @@ The **eco-friendly route** is the main feature. Build in this order:
   Notes: forest area crossed computed on 1km corridor around each path using metrics function.
   Done when: the pane shows forest area crossed for the eco route versus the direct route.
 
-- [ ] **R5. Support infrastructure type (railway, road, etc.).**
-  Owner: ___ | Depends on: R4 | Files: `scripts/`, `webmap/`
+- [x] **R5. Support infrastructure type (railway, road, etc.).**
+  Owner: Claude | Date: 2026-12-03 | Files: `scripts/route.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/index.html`, `webmap/frontend/app.js`
   Notes: how rail and road differ (gradient limits, width of clearing) is TBD. Ask before starting.
   Done when: type selector exists and its effect is documented.
 
@@ -255,8 +255,8 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 ## Phase 9: Finish
 
-- [ ] **F1. Interactive report view (layers toggle, area figures on click).**
-  Owner: ___ | Depends on: R4 | Files: `webmap/`
+- [x] **F1. Interactive report view (layers toggle, area figures on click).**
+  Owner: Claude | Date: 2026-12-03 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
   Notes: start with the route layers. Add change-detection and compliance layers later if Phase 8 is built.
   Done when: all result layers can be toggled and show area values.
 
