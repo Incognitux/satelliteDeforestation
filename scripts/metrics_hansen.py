@@ -21,7 +21,7 @@ Reference: Hansen et al. 2013, updated annually.
 
 import math
 import ee
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple, cast
 
 # Pinned Earth Engine dataset identifiers
 HANSEN_GFC = 'UMD/hansen/global_forest_change_2025_v1_13'
@@ -44,7 +44,7 @@ INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]  # [west, south, east, north]
 
 def get_india_geometry() -> ee.Geometry:
     """Returns India boundary as EE Geometry (lazy initialization)."""
-    return ee.Geometry.Rectangle(INDIA_BOUNDS)
+    return cast(ee.Geometry, ee.Geometry.Rectangle(INDIA_BOUNDS))
 
 
 def get_hansen_image(region: Optional[ee.Geometry] = None) -> ee.Image:
@@ -76,7 +76,7 @@ def get_forest_mask_2000(
 
     # Forest = tree cover >= threshold AND valid land data
     forest = treecover2000.gte(tree_cover_threshold).And(datamask.eq(1)).rename('forest_2000')
-    return forest
+    return cast(ee.Image, forest)
 
 
 def get_forest_mask_year(
@@ -122,7 +122,7 @@ def get_forest_mask_year(
     if year >= GAIN_APPLICATION_START_YEAR:
         forest = forest.Or(gain)
 
-    return forest.rename(f'forest_{year}')
+    return cast(ee.Image, forest.rename(f'forest_{year}'))
 
 
 def get_annual_loss_mask(
@@ -174,7 +174,7 @@ def get_annual_loss_mask(
     # Mask to 2000 forest extent (only count loss in areas that were forest)
     loss_this_year = loss_this_year.updateMask(forest_2000)
 
-    return loss_this_year
+    return cast(ee.Image, loss_this_year)
 
 
 def get_forest_loss_area_ha(
@@ -222,7 +222,7 @@ def get_forest_loss_area_ha(
         reducer=ee.Reducer.sum(),
         geometry=geometry,
         scale=30,  # Hansen native 30m resolution
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
@@ -262,7 +262,7 @@ def compute_forest_area_ha(
         reducer=ee.Reducer.sum(),
         geometry=geometry,
         scale=scale,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
@@ -274,7 +274,7 @@ def compute_forest_area_ha(
 def compute_total_area_ha(geometry: ee.Geometry) -> float:
     """Compute total area of a geometry in hectares using WGS84 geodesic area."""
     area_m2 = geometry.area().getInfo()
-    return area_m2 / 10000.0
+    return float(area_m2 or 0.0) / 10000.0
 
 
 def compute_metrics_hansen(
@@ -322,9 +322,9 @@ def compute_metrics_hansen(
     geom_meta = ee.Dictionary({
         'bounds': ee_geom.bounds(),
         'area_m2': ee_geom.area()
-    }).getInfo()
+    }).getInfo() or {}
 
-    bounds = geom_meta['bounds']
+    bounds = geom_meta.get('bounds') or {}
     coords = bounds['coordinates'][0]
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
@@ -332,7 +332,7 @@ def compute_metrics_hansen(
             min(lats) < INDIA_BOUNDS[1] or max(lats) > INDIA_BOUNDS[3]):
         raise ValueError("Geometry must be within India bounds")
 
-    total_area_ha = float(geom_meta['area_m2'] or 0.0) / 10000.0
+    total_area_ha = float(geom_meta.get('area_m2') or 0.0) / 10000.0
 
     # Batch compute annual forest cover for all years in 1 reduceRegion call
     forest_bands = [
@@ -346,7 +346,7 @@ def compute_metrics_hansen(
         reducer=ee.Reducer.sum(),
         geometry=ee_geom,
         scale=30,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
@@ -436,7 +436,7 @@ def compute_forest_crossed_by_line_hansen(
         reducer=ee.Reducer.sum(),
         geometry=corridor,
         scale=30,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
@@ -463,7 +463,7 @@ def _compute_adaptive_corridor(
     effective_buffer_km = max(1.0, float(buffer_km))
     effective_scale = max(30, int(routing_scale))
 
-    def _dims(buf_km: float, scale_m: int):
+    def _dims(buf_km: float, scale_m: int) -> Tuple[float, float, float, float, float, float]:
         buf_lat = (buf_km * 1000.0) / m_per_deg_lat
         buf_lon = (buf_km * 1000.0) / m_per_deg_lon
         min_lon = max(INDIA_BOUNDS[0], min(start[0], end[0]) - buf_lon)

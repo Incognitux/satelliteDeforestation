@@ -258,7 +258,7 @@ class MapIdCache:
     @staticmethod
     def format_tile_url(map_info: Dict[str, Any], z: int, x: int, y: int) -> str:
         """Render an XYZ tile URL from cached map ID metadata."""
-        return map_info["tile_url_template"].format(z=z, x=x, y=y)
+        return str(map_info["tile_url_template"]).format(z=z, x=x, y=y)
 
     def invalidate_layer(self, layer: str, **params: Any) -> bool:
         """Invalidate a cached map ID entry."""

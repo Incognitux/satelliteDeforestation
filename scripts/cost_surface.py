@@ -13,7 +13,7 @@ Runs in: GEE
 
 import os
 import ee
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, cast
 
 from metrics import get_dynamic_world_forest, get_annual_forest_loss
 from metrics_hansen import (
@@ -26,6 +26,7 @@ from metrics_hansen import (
     INDIA_BOUNDS,
     get_forest_mask_year,
     get_hansen_image,
+    get_india_geometry,
 )
 
 
@@ -52,7 +53,7 @@ def create_forest_cost_surface(
         ee.Image with single band 'cost' representing ecological cost per pixel
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     if use_hansen:
         forest = get_forest_mask_year(year, region, tree_cover_threshold).unmask(0)
@@ -61,7 +62,7 @@ def create_forest_cost_surface(
 
     # Cost = forest_cost where forest, non_forest_cost elsewhere
     cost = forest.multiply(forest_cost - non_forest_cost).add(non_forest_cost).rename('cost')
-    return cost
+    return cast(ee.Image, cost)
 
 
 def create_loss_history_cost_surface(
@@ -87,17 +88,17 @@ def create_loss_history_cost_surface(
         ee.Image with single band 'loss_cost' representing loss-based cost
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     if year_start > year_end:
-        return ee.Image.constant(0).rename('loss_cost').clip(region)
+        return cast(ee.Image, ee.Image.constant(0).rename('loss_cost').clip(region))
 
     if use_hansen:
         y0 = max(2001, min(int(year_start), 2024)) - 2000
         y1 = max(2001, min(int(year_end), 2024)) - 2000
         lossyear = get_hansen_image(region).select('lossyear')
         recent_loss = lossyear.gte(y0).And(lossyear.lte(y1)).unmask(0)
-        return recent_loss.multiply(loss_weight).rename('loss_cost')
+        return cast(ee.Image, recent_loss.multiply(loss_weight).rename('loss_cost'))
 
     loss_layers = [
         get_annual_forest_loss(year, region).unmask(0)
@@ -105,10 +106,10 @@ def create_loss_history_cost_surface(
     ]
 
     if not loss_layers:
-        return ee.Image.constant(0).rename('loss_cost').clip(region)
+        return cast(ee.Image, ee.Image.constant(0).rename('loss_cost').clip(region))
 
     loss_history = ee.ImageCollection(loss_layers).sum().rename('loss_count')
-    return loss_history.multiply(loss_weight).rename('loss_cost')
+    return cast(ee.Image, loss_history.multiply(loss_weight).rename('loss_cost'))
 
 
 def create_protected_areas_cost_surface(
@@ -126,7 +127,7 @@ def create_protected_areas_cost_surface(
         ee.Image with single band 'protected_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     wdpa = ee.FeatureCollection(WDPA_COLLECTION).filterBounds(region)
     protected_raster = (wdpa.reduceToImage(
@@ -134,7 +135,7 @@ def create_protected_areas_cost_surface(
         reducer=ee.Reducer.first()
     ).gt(0).unmask(0))
 
-    return protected_raster.multiply(protected_cost).rename('protected_cost')
+    return cast(ee.Image, protected_raster.multiply(protected_cost).rename('protected_cost'))
 
 
 def create_water_cost_surface(
@@ -154,11 +155,11 @@ def create_water_cost_surface(
         ee.Image with single band 'water_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     occ = ee.Image(JRC_WATER).select('occurrence').clip(region).unmask(0)
     occ_filtered = occ.where(occ.lt(min_occurrence), 0)
-    return occ_filtered.divide(100.0).multiply(water_cost).rename('water_cost')
+    return cast(ee.Image, occ_filtered.divide(100.0).multiply(water_cost).rename('water_cost'))
 
 
 def create_slope_cost_surface(
@@ -178,12 +179,12 @@ def create_slope_cost_surface(
         ee.Image with single band 'slope_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     dem = ee.Image(SRTM_DEM).clip(region)
     slope = ee.Terrain.slope(dem).unmask(0).rename('slope')  # Degrees
     slope_normalized = slope.divide(45).min(1)
-    return slope_normalized.multiply(max_slope_cost).rename('slope_cost')
+    return cast(ee.Image, slope_normalized.multiply(max_slope_cost).rename('slope_cost'))
 
 
 def create_composite_cost_surface(
@@ -212,7 +213,7 @@ def create_composite_cost_surface(
         ee.Image with single band 'composite_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = get_india_geometry()
 
     if weights is None:
         weights = {
@@ -246,7 +247,7 @@ def create_composite_cost_surface(
         slope_cost = create_slope_cost_surface(region)
         base_cost = base_cost.add(slope_cost.multiply(weights['slope']))
 
-    return base_cost.rename('composite_cost')
+    return cast(ee.Image, base_cost.rename('composite_cost'))
 
 
 def get_cost_surface_tile_url(

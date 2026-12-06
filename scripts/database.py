@@ -10,7 +10,7 @@ import os
 import sqlite3
 import threading
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, cast
 
 # Database path
 DB_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -406,12 +406,12 @@ def get_state_geometry(state_name: str) -> Optional[Dict[str, Any]]:
         if _states_cache is not None:
             for row in _states_cache:
                 if row["name"] == state_name:
-                    return json.loads(row["geometry"])
+                    return cast(Dict[str, Any], json.loads(row["geometry"]))
 
     with db_cursor() as cur:
         cur.execute("SELECT geometry FROM states WHERE name = ?", (state_name,))
         row = cur.fetchone()
-        return json.loads(row["geometry"]) if row else None
+        return cast(Dict[str, Any], json.loads(row["geometry"])) if row else None
 
 
 def get_district_geometry(state_name: str, district_name: str) -> Optional[Dict[str, Any]]:
@@ -421,7 +421,7 @@ def get_district_geometry(state_name: str, district_name: str) -> Optional[Dict[
         if cached is not None:
             for row in cached:
                 if row["name"] == district_name:
-                    return json.loads(row["geometry"])
+                    return cast(Dict[str, Any], json.loads(row["geometry"]))
 
     with db_cursor() as cur:
         cur.execute(
@@ -432,7 +432,7 @@ def get_district_geometry(state_name: str, district_name: str) -> Optional[Dict[
             (state_name, district_name),
         )
         row = cur.fetchone()
-        return json.loads(row["geometry"]) if row else None
+        return cast(Dict[str, Any], json.loads(row["geometry"])) if row else None
 
 
 # ============================================
@@ -588,13 +588,14 @@ def get_metrics_stats() -> Dict[str, int]:
     """Get cache statistics."""
     with db_cursor() as cur:
         cur.execute("SELECT COUNT(*) as total FROM forest_metrics")
-        total = cur.fetchone()["total"]
+        row = cur.fetchone()
+        total = int(row["total"]) if row is not None else 0
         cur.execute("""
             SELECT region_type, COUNT(*) as count
             FROM forest_metrics
             GROUP BY region_type
         """)
-        by_type = {row["region_type"]: row["count"] for row in cur.fetchall()}
+        by_type = {str(r["region_type"]): int(r["count"]) for r in cur.fetchall()}
         return {"total": total, **by_type}
 
 

@@ -65,7 +65,7 @@ Records of all DECISION items from TASKS.md.
 
 ## D9. P1 — Python Version, Packaging, Linting & License
 - **Status**: Selected Default (Pending Team Sign-off)
-- **Python Version**: **`>=3.10`** (`pyproject.toml:10`, `requirements.txt:1`), tested on **Python 3.11–3.14** (`.github/workflows/ci.yml:16`; `notebooks/00_gee_check_output.ipynb` verified on Python `3.14.10`).
+- **Python Version**: **`3.14`** pinned for CI and local `.venv` (`.github/workflows/ci.yml:16`; `notebooks/00_gee_check_output.ipynb` verified on Python `3.14.10`; minimum syntax compatibility `>=3.10` in `pyproject.toml:10`, `requirements.txt:1`).
 - **Dependency Management**: **`pip`** with `requirements.txt` (core runtime) and `pyproject.toml` (package metadata + `[dev]` and `[web]` optional dependency groups).
 - **Linter & Formatter**: **`ruff`** (`[tool.ruff]` in `pyproject.toml:46-48`, `line-length = 100`, `target-version = "py310"`).
 - **License**: **MIT License**.

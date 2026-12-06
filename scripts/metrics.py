@@ -12,7 +12,7 @@ Runs in: GEE
 """
 
 import ee
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, cast
 
 # Pinned dataset and bounds constants
 DYNAMIC_WORLD_COLLECTION = 'GOOGLE/DYNAMICWORLD/V1'
@@ -49,7 +49,7 @@ def get_dynamic_world_forest(year: int, region: Optional[ee.Geometry] = None) ->
     """
     year = _clamp_year(year)
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = cast(ee.Geometry, ee.Geometry.Rectangle(INDIA_BOUNDS))
 
     start = f"{year}-01-01"
     end = f"{year}-12-31"
@@ -61,7 +61,7 @@ def get_dynamic_world_forest(year: int, region: Optional[ee.Geometry] = None) ->
 
     # Class 1 = trees (forest)
     forest = dw.select('label').eq(DW_FOREST_CLASS).rename(f'forest_{year}')
-    return forest
+    return cast(ee.Image, forest)
 
 
 def get_annual_forest_loss(year: int, region: Optional[ee.Geometry] = None) -> ee.Image:
@@ -82,7 +82,7 @@ def get_annual_forest_loss(year: int, region: Optional[ee.Geometry] = None) -> e
     forest_t1 = get_dynamic_world_forest(year + 1, region)
 
     loss = forest_t.And(forest_t1.Not()).rename(f'loss_{year}')
-    return loss
+    return cast(ee.Image, loss)
 
 
 def compute_total_area_ha_fast(geometry: ee.Geometry) -> float:
@@ -90,7 +90,7 @@ def compute_total_area_ha_fast(geometry: ee.Geometry) -> float:
     Fast area computation using WGS84 geodesic area (no raster reduction).
     """
     area_m2 = geometry.area().getInfo()
-    return area_m2 / 10000.0
+    return float(area_m2 or 0.0) / 10000.0
 
 
 def compute_metrics_for_geometry(
@@ -117,7 +117,7 @@ def compute_metrics_for_geometry(
     ee_geom = geometry if isinstance(geometry, ee.Geometry) else ee.Geometry(geometry)
 
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = cast(ee.Geometry, ee.Geometry.Rectangle(INDIA_BOUNDS))
 
     # Clamp years to valid Dynamic World range to avoid unbounded GEE requests
     year_start = _clamp_year(year_start)
@@ -129,9 +129,9 @@ def compute_metrics_for_geometry(
     geom_meta = ee.Dictionary({
         'bounds': ee_geom.bounds(),
         'area_m2': ee_geom.area()
-    }).getInfo()
+    }).getInfo() or {}
 
-    bounds = geom_meta['bounds']
+    bounds = geom_meta.get('bounds') or {}
     coords = bounds['coordinates'][0]
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
@@ -139,7 +139,7 @@ def compute_metrics_for_geometry(
             min(lats) < INDIA_BOUNDS[1] or max(lats) > INDIA_BOUNDS[3]):
         raise ValueError("Geometry must be within India bounds")
 
-    area_m2 = geom_meta['area_m2'] or 0.0
+    area_m2 = float(geom_meta.get('area_m2') or 0.0)
     total_area_ha = area_m2 / 10000.0
     area_km2 = area_m2 / 1e6
 
@@ -164,7 +164,7 @@ def compute_metrics_for_geometry(
         reducer=ee.Reducer.sum(),
         geometry=ee_geom,
         scale=scale,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
@@ -192,7 +192,7 @@ def compute_metrics_for_geometry(
             reducer=ee.Reducer.sum(),
             geometry=ee_geom,
             scale=scale,
-            maxPixels=1e9,
+            maxPixels=1_000_000_000,
             bestEffort=True
         ).getInfo() or {}
 
@@ -243,7 +243,7 @@ def compute_forest_crossed_by_line(
     year = _clamp_year(year)
 
     if region is None:
-        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+        region = cast(ee.Geometry, ee.Geometry.Rectangle(INDIA_BOUNDS))
 
     line = ee.Geometry.LineString(line_coords)
     corridor = line.buffer(corridor_width_m)
@@ -253,7 +253,7 @@ def compute_forest_crossed_by_line(
         reducer=ee.Reducer.sum(),
         geometry=corridor,
         scale=10,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True
     ).getInfo() or {}
 
