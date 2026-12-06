@@ -203,7 +203,10 @@ html, body {
   transform: translateX(100%);
   box-shadow: -4px 0 24px rgba(0,0,0,0.08);
 }
-.pane.right:not(.hidden) { transform: translateX(0); }
+.pane.right:not(.hidden) {
+  transform: translateX(0);
+  z-index: calc(var(--z-panes) + 1);
+}
 
 .pane-header {
   display: flex;
@@ -596,6 +599,7 @@ html, body {
 }
 .route-option.eco { border-left: 3px solid var(--accent); }
 .route-option.direct { border-left: 3px solid var(--text-muted); }
+.route-option.alt { border-left: 3px dashed #0d9488; }
 
 .route-option h4 {
   font-size: 0.8125rem;
@@ -608,6 +612,7 @@ html, body {
 }
 
 .route-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.route-metrics-alt { grid-template-columns: repeat(2, 1fr); }
 .route-metric {
   display: flex;
   flex-direction: column;
@@ -638,6 +643,184 @@ html, body {
   font-size: 0.8125rem;
   color: var(--accent-strong);
   font-weight: 500;
+}
+
+/* ============================================
+   C1–C3 ANALYSIS & REVIEW PANELS
+   ============================================ */
+.analysis-section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.analysis-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.input-group.compact {
+  margin-bottom: 6px;
+}
+
+.year-inputs-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.boundary-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--bg);
+  resize: vertical;
+  min-height: 64px;
+}
+.boundary-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--bg-elevated);
+}
+
+.file-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.file-input-row .input-hint {
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-sm {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.btn-full {
+  width: 100%;
+  flex: 0 0 auto;
+}
+
+.assessment-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline-error {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.assessment-results {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assessment-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+
+.assessment-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.assessment-header h4 {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.assessment-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.assessment-list-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.assessment-list-row strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.assessment-disclaimer {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.status-badge.risk-low,
+.status-badge.status-ok {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.status-badge.risk-moderate,
+.status-badge.risk-medium,
+.status-badge.status-review {
+  background: rgba(217, 119, 6, 0.14);
+  color: #92400e;
+}
+.status-badge.risk-high,
+.status-badge.risk-critical,
+.status-badge.status-flag {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.status-badge.source-pill {
+  background: var(--bg-sunken);
+  color: var(--text-secondary);
 }
 
 /* ============================================

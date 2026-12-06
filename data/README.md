@@ -1,30 +1,28 @@
-# Data — Small Inputs Only
+# Data — Small Inputs & Local SQLite Cache
 
 Large rasters stay in GEE or are git-ignored (see `.gitignore`).
 
-## What goes here
+## What is stored here
 
-- Small reference vectors (boundaries, sample points) — preferably as GeoJSON
+- `forestwatch.db` — Local SQLite database (WAL mode, git-ignored), generated at runtime or via `scripts/precompute_demo.py` / `scripts/precompute_metrics.py`. Stores cached `states`, `districts`, and `forest_metrics` (with `method` and `tree_cover_threshold`) for fast repeat queries (`scripts/database.py`), and serves as the source for `scripts/db_migrate.py`.
+- Small reference vectors (official project boundaries, sample GPS validation points) — preferably as GeoJSON/CSV
 - Configuration files for test/demo runs
 - Lookup tables, CSV files with metadata
 
 ## What does NOT go here
 
-- Satellite imagery (stay in GEE)
-- Large raster outputs
-- Model checkpoints
-- Anything > 10 MB
+- Satellite imagery (stays in GEE)
+- Large raster outputs (stay in GEE / GCS via `scripts/export_tiles.py`)
+- Model checkpoints or credentials/keys
+- Any tracked file `> 10 MB`
 
-## Example structure
+## Recommended Subdirectories for Small Inputs
 
 ```
 data/
-├── boundaries/
-│   ├── india_states.geojson      # If we cache a simplified version
-│   └── ...
-├── config/
-│   ├── test_aois.json            # Named test areas for development
-│   └── sentinel2_params.json     # Pinned collection, dates, cloud mask settings
+├── forestwatch.db                # Git-ignored SQLite WAL cache (generated)
+├── boundaries/                   # Optional small reference/approved boundary GeoJSONs
+├── config/                       # Optional test AOIs or pinned parameter configs
 └── reference/
-    └── validation_points.csv     # For accuracy assessment (task M2)
+    └── validation_points.csv     # Real ground-truth GPS points for accuracy assessment (M2)
 ```

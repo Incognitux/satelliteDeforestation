@@ -1,48 +1,66 @@
 """
 Ecological Cost Surface Module — Creates cost surfaces for least-cost path analysis.
 
-This module provides functions to create ecological cost surfaces in GEE.
-Cost surfaces represent the "ecological cost" of building infrastructure through each pixel.
+This module provides functions to construct ecological cost surfaces representing
+the relative environmental and terrain cost of infrastructure construction per pixel,
+combining forest cover, historical loss, WDPA protected areas, JRC surface water,
+and SRTM terrain slope.
 
-MVP: Simple cost based on forest cover (Dynamic World).
-Future: Add forest loss history, wildlife corridors, protected areas, slope, etc.
-
-All functions run in Google Earth Engine (GEE).
+Runs in: GEE
+    All raster algebra, WDPA rasterization, terrain slope derivation, and tile URL
+    generation run server-side in Google Earth Engine (GEE).
 """
 
+import os
 import ee
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
-# Import metrics functions
 from metrics import get_dynamic_world_forest, get_annual_forest_loss
+from metrics_hansen import (
+    HANSEN_GFC,
+    SENTINEL2_COLLECTION,
+    SRTM_DEM,
+    WDPA_COLLECTION,
+    JRC_WATER,
+    DEFAULT_TREE_COVER_THRESHOLD,
+    INDIA_BOUNDS,
+    get_forest_mask_year,
+    get_hansen_image,
+)
 
 
 def create_forest_cost_surface(
     year: int = 2024,
     region: Optional[ee.Geometry] = None,
     forest_cost: float = 10.0,
-    non_forest_cost: float = 1.0
+    non_forest_cost: float = 1.0,
+    use_hansen: bool = True,
+    tree_cover_threshold: int = DEFAULT_TREE_COVER_THRESHOLD
 ) -> ee.Image:
     """
-    Create a cost surface based on forest cover.
+    Create a cost surface based on forest cover (Hansen GFC by default, or Dynamic World).
 
     Args:
-        year: Year for forest cover (default 2024)
+        year: Year for forest cover (default 2024; 2000-2024 for Hansen)
         region: Region of interest (defaults to India)
         forest_cost: Cost value for forest pixels
         non_forest_cost: Cost value for non-forest pixels
+        use_hansen: Use Hansen GFC (30m) when True, Dynamic World (10m) when False
+        tree_cover_threshold: Tree canopy % threshold when `use_hansen=True`
 
     Returns:
         ee.Image with single band 'cost' representing ecological cost per pixel
     """
     if region is None:
-        region = ee.Geometry.Rectangle([68.0, 6.0, 98.0, 38.0])
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
 
-    forest = get_dynamic_world_forest(year, region)
+    if use_hansen:
+        forest = get_forest_mask_year(year, region, tree_cover_threshold).unmask(0)
+    else:
+        forest = get_dynamic_world_forest(year, region).unmask(0)
 
     # Cost = forest_cost where forest, non_forest_cost elsewhere
     cost = forest.multiply(forest_cost - non_forest_cost).add(non_forest_cost).rename('cost')
-
     return cost
 
 
@@ -50,7 +68,8 @@ def create_loss_history_cost_surface(
     year_start: int = 2015,
     year_end: int = 2023,
     region: Optional[ee.Geometry] = None,
-    loss_weight: float = 5.0
+    loss_weight: float = 5.0,
+    use_hansen: bool = True
 ) -> ee.Image:
     """
     Create a cost surface based on historical forest loss.
@@ -61,26 +80,35 @@ def create_loss_history_cost_surface(
         year_start: Start year for loss history
         year_end: End year for loss history
         region: Region of interest
-        loss_weight: Weight per year of loss detected
+        loss_weight: Weight applied to detected historical loss
+        use_hansen: Use Hansen lossyear when True, Dynamic World when False
 
     Returns:
         ee.Image with single band 'loss_cost' representing loss-based cost
     """
     if region is None:
-        region = ee.Geometry.Rectangle([68.0, 6.0, 98.0, 38.0])
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
 
-    loss_layers = []
-    for year in range(year_start, year_end + 1):
-        loss = get_annual_forest_loss(year, region)
-        loss_layers.append(loss)
+    if year_start > year_end:
+        return ee.Image.constant(0).rename('loss_cost').clip(region)
+
+    if use_hansen:
+        y0 = max(2001, min(int(year_start), 2024)) - 2000
+        y1 = max(2001, min(int(year_end), 2024)) - 2000
+        lossyear = get_hansen_image(region).select('lossyear')
+        recent_loss = lossyear.gte(y0).And(lossyear.lte(y1)).unmask(0)
+        return recent_loss.multiply(loss_weight).rename('loss_cost')
+
+    loss_layers = [
+        get_annual_forest_loss(year, region).unmask(0)
+        for year in range(year_start, year_end + 1)
+    ]
 
     if not loss_layers:
         return ee.Image.constant(0).rename('loss_cost').clip(region)
 
     loss_history = ee.ImageCollection(loss_layers).sum().rename('loss_count')
-    loss_cost = loss_history.multiply(loss_weight).rename('loss_cost')
-
-    return loss_cost
+    return loss_history.multiply(loss_weight).rename('loss_cost')
 
 
 def create_protected_areas_cost_surface(
@@ -88,35 +116,49 @@ def create_protected_areas_cost_surface(
     protected_cost: float = 100.0
 ) -> ee.Image:
     """
-    Create a cost surface based on protected areas.
+    Create a cost surface based on WDPA protected areas.
 
     Args:
         region: Region of interest
-        protected_cost: Cost value for protected area pixels
+        protected_cost: Cost value inside protected areas (0 outside)
 
     Returns:
         ee.Image with single band 'protected_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle([68.0, 6.0, 98.0, 38.0])
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
 
-    # WDPA (World Database on Protected Areas) - available in GEE
-    # Note: This is a simplified version; real implementation would use WDPA
-    wdpa = ee.FeatureCollection('WCMC/WDPA/current/polygons')
-
-    # Filter to India
-    india_protected = wdpa.filter(ee.Filter.eq('PARENT_ISO', 'IND'))
-
-    # Rasterize protected areas
-    protected_raster = india_protected.reduceToImage(
+    wdpa = ee.FeatureCollection(WDPA_COLLECTION).filterBounds(region)
+    protected_raster = (wdpa.reduceToImage(
         properties=['WDPAID'],
         reducer=ee.Reducer.first()
-    ).rename('protected')
+    ).gt(0).unmask(0))
 
-    # Create cost: protected_cost inside PAs, 0 outside
-    cost = protected_raster.gt(0).multiply(protected_cost).rename('protected_cost')
+    return protected_raster.multiply(protected_cost).rename('protected_cost')
 
-    return cost
+
+def create_water_cost_surface(
+    region: Optional[ee.Geometry] = None,
+    water_cost: float = 80.0,
+    min_occurrence: int = 20
+) -> ee.Image:
+    """
+    Create a cost surface penalizing river and surface water crossings (JRC GSW).
+
+    Args:
+        region: Region of interest
+        water_cost: Maximum cost at 100% water occurrence
+        min_occurrence: Minimum occurrence % (0-100) to penalize
+
+    Returns:
+        ee.Image with single band 'water_cost'
+    """
+    if region is None:
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
+
+    occ = ee.Image(JRC_WATER).select('occurrence').clip(region).unmask(0)
+    occ_filtered = occ.where(occ.lt(min_occurrence), 0)
+    return occ_filtered.divide(100.0).multiply(water_cost).rename('water_cost')
 
 
 def create_slope_cost_surface(
@@ -124,85 +166,82 @@ def create_slope_cost_surface(
     max_slope_cost: float = 10.0
 ) -> ee.Image:
     """
-    Create a cost surface based on terrain slope.
+    Create a cost surface based on SRTM terrain slope.
 
     Steeper slopes = higher construction cost.
 
     Args:
         region: Region of interest
-        max_slope_cost: Maximum additional cost for steep slopes
+        max_slope_cost: Maximum additional cost at >= 45 degree slopes
 
     Returns:
         ee.Image with single band 'slope_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle([68.0, 6.0, 98.0, 38.0])
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
 
-    # SRTM DEM for slope calculation
-    dem = ee.Image('USGS/SRTMGL1_003').clip(region)
-    slope = ee.Terrain.slope(dem).rename('slope')  # Degrees
-
-    # Normalize slope to 0-1 range (assuming max 45 degrees)
+    dem = ee.Image(SRTM_DEM).clip(region)
+    slope = ee.Terrain.slope(dem).unmask(0).rename('slope')  # Degrees
     slope_normalized = slope.divide(45).min(1)
-
-    # Cost increases with slope
-    slope_cost = slope_normalized.multiply(max_slope_cost).rename('slope_cost')
-
-    return slope_cost
+    return slope_normalized.multiply(max_slope_cost).rename('slope_cost')
 
 
 def create_composite_cost_surface(
     year: int = 2024,
     region: Optional[ee.Geometry] = None,
-    weights: Optional[Dict[str, float]] = None
+    weights: Optional[Dict[str, float]] = None,
+    use_hansen: bool = True
 ) -> ee.Image:
     """
     Create a composite ecological cost surface combining multiple factors.
 
-    Default weights (can be customized):
+    Default weights:
     - forest: 1.0 (base forest cover cost)
     - loss_history: 0.5 (historical loss)
-    - protected: 2.0 (protected areas - high cost)
-    - slope: 0.3 (terrain slope)
+    - protected: 2.0 (WDPA protected areas - high cost)
+    - water: 0.5 (JRC surface water / river crossings)
+    - slope: 0.3 (SRTM terrain slope)
 
     Args:
         year: Base year for forest cover
         region: Region of interest
         weights: Dict of component weights
+        use_hansen: Use Hansen GFC when True, Dynamic World when False
 
     Returns:
         ee.Image with single band 'composite_cost'
     """
     if region is None:
-        region = ee.Geometry.Rectangle([68.0, 6.0, 98.0, 38.0])
+        region = ee.Geometry.Rectangle(INDIA_BOUNDS)
 
     if weights is None:
         weights = {
             'forest': 1.0,
             'loss_history': 0.5,
             'protected': 2.0,
+            'water': 0.5,
             'slope': 0.3
         }
 
     # Base cost (minimum 1)
     base_cost = ee.Image.constant(1.0)
 
-    # Forest cost
     if weights.get('forest', 0) > 0:
-        forest_cost = create_forest_cost_surface(year, region)
+        forest_cost = create_forest_cost_surface(year, region, use_hansen=use_hansen)
         base_cost = base_cost.add(forest_cost.subtract(1).multiply(weights['forest']))
 
-    # Loss history cost
     if weights.get('loss_history', 0) > 0:
-        loss_cost = create_loss_history_cost_surface(region=region)
+        loss_cost = create_loss_history_cost_surface(region=region, use_hansen=use_hansen)
         base_cost = base_cost.add(loss_cost.multiply(weights['loss_history']))
 
-    # Protected areas cost
     if weights.get('protected', 0) > 0:
         protected_cost = create_protected_areas_cost_surface(region)
         base_cost = base_cost.add(protected_cost.multiply(weights['protected']))
 
-    # Slope cost
+    if weights.get('water', 0) > 0:
+        water_cost = create_water_cost_surface(region)
+        base_cost = base_cost.add(water_cost.multiply(weights['water']))
+
     if weights.get('slope', 0) > 0:
         slope_cost = create_slope_cost_surface(region)
         base_cost = base_cost.add(slope_cost.multiply(weights['slope']))
@@ -235,14 +274,13 @@ def get_cost_surface_tile_url(
     return f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
 
 
-# Example usage and testing
 if __name__ == '__main__':
-    import os
-    os.environ['EE_PROJECT'] = 'satellitedata-515017'
-    ee.Initialize(project='satellitedata-515017')
+    ee_project = os.environ.get('EE_PROJECT')
+    if not ee_project:
+        raise ValueError("EE_PROJECT environment variable is required to initialize Earth Engine")
+    ee.Initialize(project=ee_project)
 
-    # Test cost surface creation
-    region = ee.Geometry.Rectangle([75.0, 15.0, 76.0, 16.0])  # Western Ghats test area
+    region = ee.Geometry.Rectangle([75.0, 15.0, 76.0, 16.0])  # Example test bounding box
 
     cost = create_forest_cost_surface(2024, region)
     print("Forest cost surface created")
@@ -250,6 +288,5 @@ if __name__ == '__main__':
     composite = create_composite_cost_surface(2024, region)
     print("Composite cost surface created")
 
-    # Get tile URL
     url = get_cost_surface_tile_url(cost)
     print(f"Tile URL: {url}")

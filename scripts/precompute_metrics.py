@@ -4,39 +4,47 @@ ForestWatch — Pre-compute Forest Metrics for All States and Districts
 
 This script:
 1. Fetches all Indian states and districts from GAUL 2025
-2. Computes forest metrics for each (2015-2024, 10-year trend)
+2. Computes forest metrics for each (2015-2024, 10-year trend) using Hansen GFC
+   by default (or Dynamic World legacy when `--dataset dw` is specified)
 3. Stores results in SQLite database for instant API queries
 
-Run: python scripts/precompute_metrics.py
+Runs in: GEE (GAUL 2025 boundaries & forest metrics computation) +
+         Local (SQLite cache persistence via `scripts/database.py`)
+
+Run: EE_PROJECT=<your-project> python scripts/precompute_metrics.py [--dataset hansen|dw]
 """
 
+import argparse
 import os
 import sys
 import ee
 import time
-import json
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 # Add scripts to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from metrics import compute_metrics_for_geometry
+from metrics_hansen import compute_metrics_hansen
 from database import (
     init_db, upsert_state, upsert_district,
-    get_all_states, get_districts_for_state,
     upsert_metrics, get_metrics_stats
 )
 
-# Configuration
-EE_PROJECT = os.environ.get('EE_PROJECT', 'satellitedata-515017')
+# Configuration (EE_PROJECT must be provided via environment)
+EE_PROJECT = os.environ.get('EE_PROJECT')
 YEAR_START = 2015
 YEAR_END = 2024
 INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]
 
-# Initialize Earth Engine
+
 def init_ee():
+    """Initialize Google Earth Engine using EE_PROJECT from environment."""
+    project = EE_PROJECT or os.environ.get('EE_PROJECT')
+    if not project:
+        raise ValueError("EE_PROJECT environment variable is required to initialize Earth Engine")
     try:
-        ee.Initialize(project=EE_PROJECT)
-        print(f"✓ Earth Engine initialized: {EE_PROJECT}")
+        ee.Initialize(project=project)
+        print(f"✓ Earth Engine initialized: {project}")
     except Exception as e:
         print(f"✗ EE Initialization failed: {e}")
         sys.exit(1)
@@ -83,23 +91,39 @@ def get_gaul_districts(state_name: str) -> List[Dict[str, Any]]:
     return districts
 
 
-def compute_and_store_state(state: Dict[str, Any], region: ee.Geometry) -> bool:
+def _compute_metrics(geometry: Dict[str, Any], use_hansen: bool) -> Dict[str, Any]:
+    """Dispatch metrics computation to Hansen GFC (default) or Dynamic World."""
+    if use_hansen:
+        return compute_metrics_hansen(
+            geometry=geometry,
+            year_start=YEAR_START,
+            year_end=YEAR_END
+        )
+    return compute_metrics_for_geometry(
+        geometry=geometry,
+        year_start=YEAR_START,
+        year_end=YEAR_END
+    )
+
+
+def compute_and_store_state(
+    state: Dict[str, Any],
+    region: Optional[ee.Geometry] = None,
+    use_hansen: bool = True
+) -> bool:
     """Compute metrics for a state and store in DB."""
     name = state['name']
     print(f"  Computing metrics for state: {name}...")
 
     try:
-        metrics = compute_metrics_for_geometry(
-            geometry=state['geometry'],
-            year_start=YEAR_START,
-            year_end=YEAR_END
-        )
+        metrics = _compute_metrics(state['geometry'], use_hansen=use_hansen)
+        default_scale = 30 if use_hansen else 10
         upsert_metrics(
             region_type='state',
             region_name=name,
             year_start=YEAR_START,
             year_end=YEAR_END,
-            scale_used=metrics.get('scaleUsed', 10),
+            scale_used=metrics.get('scaleUsed', default_scale),
             metrics=metrics
         )
         print(f"    ✓ {name}: {metrics['forestAreaHa']:.0f} ha forest, "
@@ -111,24 +135,25 @@ def compute_and_store_state(state: Dict[str, Any], region: ee.Geometry) -> bool:
         return False
 
 
-def compute_and_store_district(state_name: str, district: Dict[str, Any]) -> bool:
+def compute_and_store_district(
+    state_name: str,
+    district: Dict[str, Any],
+    use_hansen: bool = True
+) -> bool:
     """Compute metrics for a district and store in DB."""
     name = district['name']
     print(f"    Computing metrics for district: {name}...")
 
     try:
-        metrics = compute_metrics_for_geometry(
-            geometry=district['geometry'],
-            year_start=YEAR_START,
-            year_end=YEAR_END
-        )
+        metrics = _compute_metrics(district['geometry'], use_hansen=use_hansen)
+        default_scale = 30 if use_hansen else 10
         upsert_metrics(
             region_type='district',
             region_name=name,
             state_name=state_name,
             year_start=YEAR_START,
             year_end=YEAR_END,
-            scale_used=metrics.get('scaleUsed', 10),
+            scale_used=metrics.get('scaleUsed', default_scale),
             metrics=metrics
         )
         print(f"      ✓ {name}: {metrics['forestAreaHa']:.0f} ha forest, "
@@ -139,9 +164,11 @@ def compute_and_store_district(state_name: str, district: Dict[str, Any]) -> boo
         return False
 
 
-def main():
+def main(use_hansen: bool = True):
+    dataset_label = "Hansen GFC (30m)" if use_hansen else "Dynamic World (10m legacy)"
     print("=" * 60)
     print("ForestWatch Pre-computation")
+    print(f"Dataset:    {dataset_label}")
     print(f"Year range: {YEAR_START}-{YEAR_END}")
     print("=" * 60)
 
@@ -163,10 +190,9 @@ def main():
 
     for i, state in enumerate(states, 1):
         print(f"  [{i}/{state_total}]", end=" ")
-        if compute_and_store_state(state, ee.Geometry(state['geometry'])):
+        if compute_and_store_state(state, ee.Geometry(state['geometry']), use_hansen=use_hansen):
             state_success += 1
-        # Small delay to avoid rate limits
-        time.sleep(1)
+        time.sleep(1)  # Small delay to avoid rate limits
 
     # Fetch and compute district metrics
     print("\n4. Loading districts and computing metrics...")
@@ -187,7 +213,7 @@ def main():
             district_total += 1
 
         for district in districts:
-            if compute_and_store_district(state['name'], district):
+            if compute_and_store_district(state['name'], district, use_hansen=use_hansen):
                 district_success += 1
             time.sleep(0.5)  # Rate limiting
 
@@ -206,4 +232,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description="ForestWatch Full Pre-computation")
+    parser.add_argument(
+        '--dataset', choices=['hansen', 'dw'], default='hansen',
+        help="Dataset to use: 'hansen' (default) or 'dw' (Dynamic World legacy)"
+    )
+    args = parser.parse_args()
+    main(use_hansen=(args.dataset == 'hansen'))

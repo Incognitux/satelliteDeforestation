@@ -2,50 +2,90 @@
 
 ## Prerequisites
 
-- Python 3.10+ (TBD — confirm in D3)
+- Python `3.10+` (`pyproject.toml`, CI runs on Python `3.11` and `3.14`)
 - Google Cloud project with Earth Engine API enabled
 - Earth Engine account registered (https://earthengine.google.com/)
 
 ## Installation
 
-```bash
-# Clone the repo
-git clone <repo-url>
-cd satelliteDeforestation
+1. Clone the repository and create a virtual environment:
 
-# Create virtual environment
-python -m venv .venv
-source .venv/bin/activate
+   ```bash
+   git clone https://github.com/Incognitux/satelliteDeforestation.git
+   cd satelliteDeforestation
+   python -m venv .venv
+   ```
 
-# Install dependencies
-pip install -e .
-```
+2. Activate the virtual environment:
+
+   - **Windows (PowerShell):**
+     ```powershell
+     .\.venv\Scripts\Activate.ps1
+     ```
+   - **Linux / macOS (bash/zsh):**
+     ```bash
+     source .venv/bin/activate
+     ```
+
+3. Install dependencies:
+
+   ```bash
+   # Core runtime + FastAPI web backend dependencies
+   pip install -r requirements.txt
+
+   # Optional: install as editable package (or with dev/web extras from pyproject.toml)
+   pip install -e .
+   # pip install -e ".[dev,web]"
+   ```
 
 ## Earth Engine Authentication
 
-### First time (local development)
+`EE_PROJECT` must be set in your environment before running `init.py` or starting the backend (there is no hardcoded project ID fallback).
 
-```bash
-python init.py
-```
+### First time (local development via OAuth)
 
-This will open a browser for OAuth authorization. After authorizing, the credentials are cached locally.
+- **Windows (PowerShell):**
+  ```powershell
+  $env:EE_PROJECT="<your-gcp-project-id>"
+  python init.py
+  ```
+- **Linux / macOS (bash):**
+  ```bash
+  export EE_PROJECT="<your-gcp-project-id>"
+  python init.py
+  ```
+
+This opens a browser for OAuth authorization and caches credentials locally.
 
 ### Using a service account (for server/backend)
 
-1. Create a service account in Google Cloud Console
-2. Grant it Earth Engine access
-3. Download the JSON key
-4. Set environment variable:
-   ```bash
-   export GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
-   export EE_PROJECT=your-project-id
-   ```
-5. In code, use:
-   ```python
-   import ee
-   ee.Initialize(project=os.environ.get('EE_PROJECT'))
-   ```
+1. Create a service account in Google Cloud Console and grant Earth Engine access
+2. Download the JSON key (never commit it to git)
+3. Set environment variables:
+   - **Windows (PowerShell):**
+     ```powershell
+     $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\key.json"
+     $env:EE_PROJECT="<your-gcp-project-id>"
+     ```
+   - **Linux / macOS (bash):**
+     ```bash
+     export GOOGLE_APPLICATION_CREDENTIALS="/path/to/key.json"
+     export EE_PROJECT="<your-gcp-project-id>"
+     ```
+
+## Running the Backend & Offline Tests
+
+Start the FastAPI web server (serves the frontend at `http://localhost:8000`):
+
+```bash
+python -m webmap.backend.main
+```
+
+Run the offline unit and API wiring test suite (uses mocked Earth Engine, no GEE auth required):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Running the GEE Check Notebook
 
@@ -53,36 +93,38 @@ This will open a browser for OAuth authorization. After authorizing, the credent
 jupyter notebook notebooks/00_gee_check.ipynb
 ```
 
-This notebook initializes Earth Engine and prints a simple result (e.g., Sentinel-2 image count over India).
+Remember to clear notebook outputs before committing.
 
 ## Project Structure
 
 ```
-scripts/      # Reusable GEE/Python processing steps
-notebooks/    # Exploration and analysis
-webmap/       # Interactive map report (frontend + backend)
-data/         # Small inputs only
-docs/         # Decisions, setup, logs
+scripts/      # Reusable GEE/Python processing steps (metrics, routing, C1-C3, M2, D1, T1)
+tile_server/  # Thread-safe TTL MapIdCache & TileByteCache for proxied PNG tiles
+webmap/       # Interactive map report (FastAPI backend + Vanilla JS/Leaflet frontend)
+database/     # PostgreSQL + PostGIS schema (schema.sql)
+tests/        # Offline unit & API tests
+data/         # Small inputs + git-ignored SQLite cache (forestwatch.db)
+docs/         # Decisions, setup, boundary rules, local steps, CLI reference
+notebooks/    # Exploration and analysis (keep outputs cleared)
 ```
 
 ## Key Conventions
 
-- **GEE first** — Always try Google Earth Engine before local processing
-- **No hardcoded study areas** — All pipeline functions take AOI as parameter
-- **Area in hectares** — Report areas in hectares; state CRS and resolution
-- **Credentials never committed** — Use environment variables or local config
+- **GEE first** — Always try Google Earth Engine before local processing (document any local step in `docs/local-steps.md`)
+- **No hardcoded study areas or project IDs** — All pipeline functions take AOI as a parameter; read `EE_PROJECT` from the environment
+- **Area in hectares** — Report canopy cover areas in hectares (`ha`), state CRS (`EPSG:4326`) and resolution, and never word outputs as tree counts
+- **Credentials never committed** — Use environment variables or untracked local config
 
 ## Troubleshooting
+
+### "Earth Engine service is currently unavailable" / `EE_PROJECT` not set
+- Ensure `EE_PROJECT` is exported in the same terminal session before starting `python -m webmap.backend.main` or `python init.py`.
+- Verify `GOOGLE_APPLICATION_CREDENTIALS` points to a valid service account JSON, or re-run `python init.py` to refresh OAuth tokens.
 
 ### "EE Exception: User memory limit exceeded"
 - Reduce image collection size (filter by date, bounds, cloud cover)
 - Use `.reduceRegion()` with appropriate scale instead of exporting large images
 
-### "Permission denied" on EE Initialize
-- Check `GOOGLE_APPLICATION_CREDENTIALS` is set correctly
-- Verify the service account has Earth Engine API enabled in Cloud Console
-- For OAuth: re-run `python init.py` to refresh token
-
 ### Module import errors
-- Ensure virtual environment is activated: `source .venv/bin/activate`
-- Reinstall: `pip install -e .`
+- Ensure virtual environment is activated (`.\.venv\Scripts\Activate.ps1` on Windows PowerShell, `source .venv/bin/activate` on Linux/macOS)
+- Reinstall runtime dependencies: `pip install -r requirements.txt`

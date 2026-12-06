@@ -1,218 +1,211 @@
 # ForestWatch — India Forest Cover & Eco-Friendly Routing
 
-An interactive web application for monitoring forest cover in India and generating eco-friendly infrastructure routes using Sentinel-2 imagery via Google Earth Engine.
+An interactive web application for monitoring forest cover in India and generating eco-friendly infrastructure routes using Hansen Global Forest Change and Sentinel-2 imagery via Google Earth Engine (GEE).
 
-## 🌲 Features
+> **Canonical task tracker:** See [`tasks.md`](tasks.md) for current task status, blockers, and technical debt.
 
-- **India Forest Cover Map** — Dynamic World (10m) forest cover for 2015–2024
-- **State/District Metrics** — Click any state/district for forest area, cover %, annual loss, and 10-year trend
-- **Eco-Friendly Route Finder** — Place start/end points anywhere in India; computes least-cost path avoiding dense forest
-- **Route Comparison** — Compare eco-route vs direct route (distance, forest crossed, impact score)
-- **Search** — Find states/districts by name
-- **Cached Metrics** — Pre-computed metrics stored in SQLite for instant loading
+## Features
 
-## 🏗️ Architecture
+- **India Forest Cover Map** — Hansen GFC v1.13 (`30%` canopy threshold, 30 m resolution, `2000–2024`) served via a server-side PNG tile proxy (`tile_server/cache.py`, no raw GEE tokens exposed)
+- **State & District Metrics** — FAO GAUL 2025 Level 1 & Level 2 boundaries, search, forest area (hectares), cover %, annual loss, and 10-year trend (`2015–2024` default)
+- **Composite Cost Surface (M3) & Eco-Friendly Route Finder (C4)** — Multi-factor cost surface combining Hansen canopy cover, historical loss, WDPA protected areas, JRC surface water, and SRTM terrain slope; runs local Dijkstra/A* with road/rail engineering constraints and distinct alternative routes (`< 100 km`), with GEE detour fallback (`>= 100 km`)
+- **Two-Year Change Detection (C1)** — Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`, 10 m) + Hansen GFC clearing and linear road-like patch detection
+- **Boundary Compliance Screening (C2)** — Compares detected clearings against an official `approved_boundary` GeoJSON or a symmetric `buffer_fallback` (`500 m`, `1000 m` default, or `2000 m`), explicitly recording `boundary_source` and framing flags strictly as evidence for field/regulatory review
+- **Ecological Impact & Fragmentation (C3)** — Computes forest area lost (ha), `connectedComponents` fragmentation indicators, WDPA protected areas & RESOLVE ecoregions crossed, and a composite ecological risk score (`0–100`)
+- **Persistent Caching & Storage (D1, T1)** — Thread-safe TTL tile/map-ID cache, pre-compressed GeoJSON responses, SQLite WAL cache (`data/forestwatch.db`), PostgreSQL/PostGIS schema & dry-run migrator (`scripts/db_migrate.py`), and GCS COG exporter (`scripts/export_tiles.py`)
+- **Accuracy Assessment Scaffold (M2)** — Confusion matrix, producer's/user's accuracy, and Cohen's kappa (`scripts/accuracy_assessment.py`, `POST /api/accuracy`) for real ground-truth reference samples (target `>= 80%`)
+
+## Architecture
 
 ```
-├── scripts/              # Reusable GEE/Python processing modules
-│   ├── metrics.py        # Forest metrics computation (Dynamic World)
-│   ├── cost_surface.py   # Cost surface for least-cost path
-│   ├── route.py          # Route computation (Dijkstra on cost grid)
-│   ├── database.py       # SQLite operations (states, districts, metrics)
-│   ├── precompute_metrics.py  # Full precomputation script
-│   └── precompute_demo.py     # Demo precomputation (16 states)
+├── scripts/                    # Reusable GEE/Python processing modules
+│   ├── metrics_hansen.py       # Primary forest metrics & routing cost grid (Hansen GFC v1.13)
+│   ├── metrics.py              # Legacy Dynamic World metrics helper
+│   ├── cost_surface.py         # Composite ecological cost surface (forest, loss, WDPA, water, slope)
+│   ├── route.py                # GEE direct, detour, and alternative routing
+│   ├── route_local.py          # Local Dijkstra/A* & alternative routes (<100 km corridors)
+│   ├── change_detection.py     # Sentinel-2 + Hansen clearing & linear feature detection (C1)
+│   ├── compliance.py           # Approved boundary vs. buffer fallback screening (C2)
+│   ├── impact.py               # Fragmentation, WDPA/ecoregion crossings & risk score (C3)
+│   ├── accuracy_assessment.py  # Confusion matrix & GEE point sampling scaffold (M2)
+│   ├── database.py             # SQLite WAL persistence + in-memory boundary caches (D1)
+│   ├── db_migrate.py           # SQLite -> PostgreSQL + PostGIS migration CLI (D1)
+│   ├── export_tiles.py         # GEE -> GCS Cloud Optimized GeoTIFF export CLI (T1)
+│   ├── precompute_demo.py      # Demo precomputation (16 forested states + up to 5 districts each)
+│   └── precompute_metrics.py   # Full precomputation (all states & districts)
+├── tile_server/
+│   └── cache.py                # Thread-safe MapIdCache (45m TTL) + TileByteCache (60m TTL) (T1)
 ├── webmap/
-│   ├── backend/          # FastAPI server
-│   │   └── main.py       # API endpoints (/api/states, /api/districts, /api/metrics, /api/route)
-│   └── frontend/         # Plain HTML/CSS/JS + Leaflet
+│   ├── backend/
+│   │   └── main.py             # FastAPI server, API routes, bounded job store, PNG tile proxy
+│   └── frontend/               # Vanilla HTML/CSS/JS + Leaflet (loaded via CDN in index.html)
 │       ├── index.html
 │       ├── style.css
 │       └── app.js
+├── database/
+│   └── schema.sql              # PostgreSQL 15+ / PostGIS 3+ schema (D1)
+├── tests/                      # Offline unit & API wiring tests (mocked GEE)
 ├── data/
-│   └── forestwatch.db    # SQLite database (git-ignored, generated)
-├── notebooks/            # Exploration notebooks
-└── docs/                 # Documentation
+│   └── forestwatch.db          # SQLite database (git-ignored, generated locally)
+├── notebooks/                  # Exploration notebooks (outputs kept cleared)
+├── docs/                       # Decisions, setup, boundary rules, local steps, CLI reference
+├── init.py                     # Interactive Earth Engine OAuth helper (requires EE_PROJECT)
+└── tasks.md                    # Canonical project task tracker
 ```
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
-- Python 3.10+
-- Google Cloud Project with Earth Engine API enabled
-- Earth Engine service account credentials
+- Python `3.10+` (tested on Python `3.11–3.14`)
+- Google Cloud Project with the Earth Engine API enabled
+- Earth Engine user OAuth credentials or a Google Cloud service account key
 
-### 1. Clone & Setup
+### 1. Clone & Create Virtual Environment
 
 ```bash
 git clone https://github.com/Incognitux/satelliteDeforestation.git
 cd satelliteDeforestation
-```
-
-### 2. Create Virtual Environment
-
-```bash
 python -m venv .venv
-source .venv/bin/activate
-pip install -e .
-# Or manually:
-pip install earthengine-api geemap fastapi uvicorn leaflet
 ```
 
-### 3. Authenticate Earth Engine
+Activate the virtual environment:
+
+- **Windows (PowerShell):**
+  ```powershell
+  .\.venv\Scripts\Activate.ps1
+  ```
+- **Linux / macOS (bash/zsh):**
+  ```bash
+  source .venv/bin/activate
+  ```
+
+### 2. Install Dependencies
 
 ```bash
-# Option A: Service account (recommended for production)
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
-export EE_PROJECT=your-gcp-project-id
-
-# Option B: User auth (development)
-python -c "import ee; ee.Authenticate(); ee.Initialize(project='your-gcp-project-id')"
+pip install -r requirements.txt
 ```
 
-### 4. Run Backend
+*(For optional editable package / dev tools, see [`docs/setup.md`](docs/setup.md) and `pyproject.toml`.)*
+
+### 3. Configure & Authenticate Earth Engine
+
+`EE_PROJECT` is **required** (there is no hardcoded fallback project ID):
+
+- **Option A — Interactive OAuth (local development):**
+  - Windows PowerShell:
+    ```powershell
+    $env:EE_PROJECT="<your-gcp-project-id>"
+    python init.py
+    ```
+  - Linux / macOS:
+    ```bash
+    export EE_PROJECT="<your-gcp-project-id>"
+    python init.py
+    ```
+
+- **Option B — Service Account (server / deployment):**
+  - Windows PowerShell:
+    ```powershell
+    $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\service-account.json"
+    $env:EE_PROJECT="<your-gcp-project-id>"
+    ```
+  - Linux / macOS:
+    ```bash
+    export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
+    export EE_PROJECT="<your-gcp-project-id>"
+    ```
+
+### 4. Run Backend & Open Web App
 
 ```bash
-export EE_PROJECT=your-gcp-project-id
-python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload
+python -m webmap.backend.main
 ```
 
-### 5. Open Web App
+Navigate to **http://localhost:8000**.
 
-Navigate to **http://localhost:8000**
+*(For auto-reload during development: `python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload`.)*
 
-## 📊 Pre-computing Metrics (Optional)
-
-The app computes metrics on-demand (cached in SQLite). For instant loads, pre-compute:
-
-### Demo (16 major states, ~30 min)
+### 5. Run Offline Unit Tests
 
 ```bash
-python scripts/precompute_demo.py
+python -m unittest discover -s tests -v
 ```
 
-### Full (all 38 states + 700+ districts, ~50 hours in restricted mode)
-
-```bash
-python scripts/precompute_metrics.py
-```
-
-> **Note**: GEE non-commercial projects have compute quotas. The demo script covers major forested states for development.
-
-## 🔧 Configuration
+## Configuration
 
 | Environment Variable | Default | Description |
 |---------------------|---------|-------------|
-| `EE_PROJECT` | `satellitedata-515017` | Google Cloud project ID for Earth Engine |
-| `GOOGLE_APPLICATION_CREDENTIALS` | — | Path to service account JSON |
+| `EE_PROJECT` | *(Required)* | Google Cloud project ID for Earth Engine (no hardcoded fallback) |
+| `GOOGLE_APPLICATION_CREDENTIALS` | — | Path to GCP service account JSON key |
+| `FORESTWATCH_DB_PATH` | `data/forestwatch.db` | Override SQLite cache database path |
+| `FORESTWATCH_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed CORS origins |
+| `DATABASE_URL` | — | PostgreSQL + PostGIS connection string for `scripts/db_migrate.py` |
+| `GCS_BUCKET` | — | Target GCS bucket for `scripts/export_tiles.py` COG exports |
 
-## 📡 API Endpoints
+## API Endpoints
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/health` | GET | Health check |
-| `/api/states` | GET | All Indian states (GAUL 2025 Level 1) |
-| `/api/districts?state=X` | GET | Districts for a state (GAUL 2025 Level 2) |
-| `/api/metrics` | POST | Forest metrics for geometry (cached or async) |
-| `/api/metrics/status/{job_id}` | GET | Poll async metrics job |
-| `/api/route` | POST | Eco-friendly route between two points |
-| `/api/cache/stats` | GET | Database cache statistics |
-
-### Example: Get State Metrics
-
-```bash
-curl -X POST http://localhost:8000/api/metrics \
-  -H "Content-Type: application/json" \
-  -d '{"geometry":{"type":"Point","coordinates":[77.5,12.9]},"year_start":2015,"year_end":2024,"region_type":"state","region_name":"Karnataka"}'
-```
+| `/health` | `GET` | Health check and Earth Engine initialization status |
+| `/api/cache/stats` | `GET` | SQLite metrics cache and in-memory `TileServerCache` statistics |
+| `/api/states` | `GET` | Indian state boundaries (FAO GAUL 2025 Level 1, pre-compressed gzip support) |
+| `/api/districts?state=X` | `GET` | District boundaries for a state (FAO GAUL 2025 Level 2) |
+| `/api/metrics` | `POST` / `GET` | Forest metrics for region/geometry (SQLite cache hit or async GEE job via `POST`; sync via `GET`) |
+| `/api/metrics/status/{job_id}` | `GET` | Poll bounded async metrics job (`MAX_JOBS=500`, `3600s` TTL) |
+| `/api/route` | `POST` | Eco-friendly route, direct comparison, and alternative routes (`road` / `rail`) |
+| `/api/change` | `POST` | Two-year Sentinel-2 + Hansen clearing and linear road-like patch detection (C1) |
+| `/api/compliance` | `POST` | Clearing comparison against `approved_boundary` or `buffer_fallback` (C2) |
+| `/api/impact` | `POST` | Forest loss, fragmentation indicators, WDPA/ecoregion crossings & risk score (C3) |
+| `/api/accuracy` | `POST` | Confusion matrix & accuracy assessment on user-supplied reference samples (M2) |
+| `/tiles/*` | `GET` | Server-side PNG tile proxy (`/tiles/forest-cover/{z}/{x}/{y}.png`, `/tiles/forest-loss/{z}/{x}/{y}.png`, `/tiles/cost-surface/{z}/{x}/{y}.png`) |
 
 ### Example: Generate Route
 
 ```bash
 curl -X POST http://localhost:8000/api/route \
   -H "Content-Type: application/json" \
-  -d '{"start":[77.5,12.9],"end":[78.5,13.5],"infrastructure_type":"road"}'
+  -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
 ```
 
-## 🗺️ Data Sources
+## Data Sources
 
-| Layer | Source | Resolution | Years |
-|-------|--------|------------|-------|
-| State Boundaries | FAO GAUL 2025 Level 1 | — | — |
-| District Boundaries | FAO GAUL 2025 Level 2 | — | — |
-| Forest Cover | Dynamic World (GOOGLE/DYNAMICWORLD/V1) | 10m | 2015–2024 |
-| Forest Class | Dynamic World class 1 (trees) | 10m | Annual composite |
+| Layer | Dataset ID | Resolution | Coverage / Notes |
+|-------|------------|------------|------------------|
+| Forest Cover & Loss | `UMD/hansen/global_forest_change_2025_v1_13` | 30 m | `2000–2024`; `treecover2000 >= 30%`, `datamask == 1`, MMU `0.5 ha` |
+| Optical Imagery (C1) | `COPERNICUS/S2_SR_HARMONIZED` | 10 m | `2015–present`; `CLOUDY_PIXEL_PERCENTAGE < 20`, QA60 + SCL cloud mask, annual median |
+| Terrain Slope | `USGS/SRTMGL1_003` | 30 m | Derived via `ee.Terrain.slope()` |
+| Protected Areas | `WCMC/WDPA/current/polygons` | Vector | Filtered to `PARENT_ISO == 'IND'` |
+| Surface Water | `JRC/GSW1_4/GlobalSurfaceWater` | 30 m | River and water crossing cost barrier |
+| Ecoregions | `RESOLVE/ECOREGIONS/2017` | Vector | Wildlife/ecoregion crossing indicators |
+| State & District Boundaries | `FAO/GAUL/2025/level1`, `FAO/GAUL/2025/level2` | Vector | `GAUL0_NAME == 'India'` (see `docs/boundary_source.md`) |
 
-## 📈 Metrics Computed
-
-For any region (state, district, or custom polygon):
-
-- **Forest Area** (hectares)
-- **Forest Cover** (% of region)
-- **Annual Loss** (hectares/year, average)
-- **Net Change** (2015–2024, hectares)
-- **10-Year Trend** (annual forest area time series)
-
-## 🛣️ Route Algorithm
-
-1. **Cost Surface**: Dynamic World 2024 forest = cost 10, non-forest = cost 1
-2. **Least-Cost Path**: Dijkstra on 1km grid within corridor
-3. **Comparison**: Eco-route vs direct line (forest crossed, distance, impact score)
-
-## 🗂️ Database Schema
-
-```sql
-states (name, code, geometry, area_ha)
-districts (state_name, name, code, geometry, area_ha)
-forest_metrics (region_type, region_name, state_name, year_start, year_end, 
-                forest_area_ha, forest_cover_pct, annual_loss_ha, net_change_ha, trend_data)
-```
-
-## 🛠️ Development
-
-### Run Tests
+## Pre-computing Metrics (Optional)
 
 ```bash
-# Backend API tests
-python -m pytest tests/  # (when tests exist)
+# Demo (16 major states + up to 5 districts each)
+python scripts/precompute_demo.py
 
-# Manual verification
-python scripts/precompute_demo.py  # tests GEE + DB pipeline
+# Full (all Indian states + districts)
+python scripts/precompute_metrics.py
 ```
 
-### Add New Metrics
+Both scripts require `EE_PROJECT` and accept `--dataset hansen|dw` (default: `hansen`).
 
-1. Edit `scripts/metrics.py` — add computation function
-2. Update `scripts/database.py` — add schema if needed
-3. Update `webmap/backend/main.py` — expose via API
-4. Update `webmap/frontend/app.js` — display in UI
+## Documentation
 
-## 📝 License
+- [`tasks.md`](tasks.md) — Canonical task tracker
+- [`handoff.md`](handoff.md) — Team handoff & architecture notes
+- [`docs/setup.md`](docs/setup.md) — Detailed setup & troubleshooting guide
+- [`docs/manual-commands.md`](docs/manual-commands.md) — CLI, API, and database command reference
+- [`docs/decisions.md`](docs/decisions.md) — Architecture & methodology decisions (`D1–D10`)
+- [`docs/boundary_source.md`](docs/boundary_source.md) — Boundary source & compliance rules (`M4`)
+- [`docs/local-steps.md`](docs/local-steps.md) — Local processing justification log (`P4`)
+- [`docs/accuracy.md`](docs/accuracy.md) — Accuracy assessment methodology (`M2`)
 
-MIT License — see [LICENSE](LICENSE) for details.
+## License
 
-## 🤝 Contributing
-
-1. Fork the repo
-2. Create feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open Pull Request
-
-## 📚 Documentation
-
-- [Setup Guide](docs/setup.md)
-- [Manual Commands](docs/manual-commands.md)
-- [Decisions Log](docs/decisions.md)
-- [Local Processing Steps](docs/local-steps.md)
-
-## 🙏 Acknowledgments
-
-- **Google Earth Engine** — Satellite imagery platform
-- **Dynamic World** — 10m land cover dataset
-- **FAO GAUL** — Administrative boundaries
-- **Leaflet** — Interactive maps
-- **FastAPI** — Modern Python web framework
+MIT License (see `docs/decisions.md` D9).
 
 ---
 

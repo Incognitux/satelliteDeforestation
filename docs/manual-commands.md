@@ -1,194 +1,185 @@
 # ForestWatch — Manual Commands Reference
 
-Quick reference for development and testing commands.
+Quick reference for development, API testing, CLI utilities, and offline verification.
+
+> Replace `<your-ee-project-id>` with your Google Cloud Earth Engine project ID. Use `.\.venv\Scripts\python.exe` on Windows PowerShell or `.venv/bin/python` on Linux/macOS (or activate `.venv` first and run `python`).
 
 ---
 
 ## Backend Server
 
 ### Start Backend
-```bash
-cd /home/incognitux/Projects/devStuff/satelliteDeforestation
-export EE_PROJECT=satellitedata-515017
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000
-```
+
+- **Windows (PowerShell):**
+  ```powershell
+  $env:EE_PROJECT="<your-ee-project-id>"
+  .\.venv\Scripts\python.exe -m webmap.backend.main
+  ```
+- **Linux / macOS (bash):**
+  ```bash
+  export EE_PROJECT="<your-ee-project-id>"
+  .venv/bin/python -m webmap.backend.main
+  ```
 
 ### Start Backend with Auto-Reload (Development)
+
 ```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### Stop Backend
+---
+
+## Offline Tests & Smoke Checks
+
+### Run Full Offline Unit & API Test Suite
+
 ```bash
-pkill -f "uvicorn webmap.backend.main:app"
+python -m unittest discover -s tests -v
 ```
+
+### Dry-Run Database Migration Check (`scripts/db_migrate.py`)
+
+```bash
+python scripts/db_migrate.py --dry-run
+```
+
+*(Inspects `data/forestwatch.db` and validates `database/schema.sql` without connecting to PostgreSQL. For a live migration, set `DATABASE_URL` and omit `--dry-run`.)*
+
+### Dry-Run COG Tile Export Plan (`scripts/export_tiles.py`)
+
+```bash
+python scripts/export_tiles.py --dry-run --layers all --year 2024
+```
+
+*(Validates export specs for `forest-cover`, `forest-loss`, and `cost-surface` without calling GEE. For a live GCS export, set `GCS_BUCKET` and `EE_PROJECT` and omit `--dry-run`.)*
 
 ---
 
 ## API Testing
 
-### Health Check
+### Health Check & Cache Stats
+
 ```bash
 curl http://localhost:8000/health
-```
-
-### States (GAUL 2025 Level 1)
-```bash
-curl http://localhost:8000/api/states
-```
-
-### Districts for a State (GAUL 2025 Level 2)
-```bash
-curl "http://localhost:8000/api/districts?state=Maharashtra"
-```
-
-### Forest Metrics (Cached - Instant)
-```bash
-curl -X POST http://localhost:8000/api/metrics \
-  -H "Content-Type: application/json" \
-  -d '{"geometry":{"type":"Point","coordinates":[77.5,12.9]},"year_start":2015,"year_end":2024,"region_type":"state","region_name":"Karnataka"}'
-```
-
-### Forest Metrics (Async - For Uncached Regions)
-```bash
-curl -X POST http://localhost:8000/api/metrics \
-  -H "Content-Type: application/json" \
-  -d '{"geometry":{"type":"Polygon","coordinates":[[[77,12],[78,12],[78,13],[77,13],[77,12]]]},"year_start":2015,"year_end":2024}'
-```
-
-### Poll Async Metrics Job
-```bash
-curl http://localhost:8000/api/metrics/status/{job_id}
-```
-
-### Eco-Friendly Route
-```bash
-curl -X POST http://localhost:8000/api/route \
-  -H "Content-Type: application/json" \
-  -d '{"start":[77.5,12.9],"end":[78.5,13.5],"infrastructure_type":"road"}'
-```
-
-### Cache Statistics
-```bash
 curl http://localhost:8000/api/cache/stats
 ```
 
+### States & Districts (GAUL 2025 Level 1 & Level 2)
+
+```bash
+curl http://localhost:8000/api/states
+curl "http://localhost:8000/api/districts?state=Maharashtra"
+```
+
+### Forest Metrics (Cached / Async POST + Sync GET)
+
+```bash
+# Named region (checks SQLite cache first, else starts async job)
+curl -X POST http://localhost:8000/api/metrics \
+  -H "Content-Type: application/json" \
+  -d '{"year_start":2015,"year_end":2024,"region_type":"state","region_name":"Karnataka"}'
+
+# Custom geometry (async job)
+curl -X POST http://localhost:8000/api/metrics \
+  -H "Content-Type: application/json" \
+  -d '{"geometry":{"type":"Polygon","coordinates":[[[77.0,12.0],[78.0,12.0],[78.0,13.0],[77.0,13.0],[77.0,12.0]]]},"year_start":2015,"year_end":2024}'
+
+# Poll async metrics job
+curl http://localhost:8000/api/metrics/status/{job_id}
+```
+
+### Eco-Friendly Route (C4)
+
+```bash
+curl -X POST http://localhost:8000/api/route \
+  -H "Content-Type: application/json" \
+  -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
+```
+
+### Two-Year Change Detection (C1)
+
+```bash
+curl -X POST http://localhost:8000/api/change \
+  -H "Content-Type: application/json" \
+  -d '{"geometry":{"type":"Polygon","coordinates":[[[77.4,12.8],[77.6,12.8],[77.6,13.0],[77.4,13.0],[77.4,12.8]]]},"year_before":2019,"year_after":2024}'
+```
+
+### Boundary Compliance Screening (C2)
+
+```bash
+# Buffer fallback mode (1000 m default around alignment)
+curl -X POST http://localhost:8000/api/compliance \
+  -H "Content-Type: application/json" \
+  -d '{"alignment_or_aoi":{"type":"LineString","coordinates":[[77.45,12.85],[77.55,12.95]]},"buffer_width_m":1000,"year_before":2019,"year_after":2024}'
+```
+
+### Ecological Impact & Fragmentation Assessment (C3)
+
+```bash
+curl -X POST http://localhost:8000/api/impact \
+  -H "Content-Type: application/json" \
+  -d '{"route_coords":[[77.45,12.85],[77.55,12.95]],"corridor_width_m":1000,"year_before":2019,"year_after":2024}'
+```
+
+### Accuracy Assessment Scaffold (M2)
+
+```bash
+# With pre-labeled reference & predicted classes (offline-capable)
+curl -X POST http://localhost:8000/api/accuracy \
+  -H "Content-Type: application/json" \
+  -d '{"reference_samples":[1,1,0,0,1],"predicted_labels":[1,0,0,0,1]}'
+```
+
+*(For live Hansen GFC sampling via GEE, pass a GeoJSON `FeatureCollection` of real GPS points in `reference_samples` and omit `predicted_labels`.)*
+
 ---
 
-## Database Queries
+## Database Queries (`data/forestwatch.db`)
 
-### List All States in Database
 ```bash
+# List all states in database
 sqlite3 data/forestwatch.db "SELECT name FROM states ORDER BY name;"
-```
 
-### States with Cached Metrics
-```bash
-sqlite3 data/forestwatch.db "SELECT DISTINCT region_name FROM forest_metrics WHERE region_type='state' ORDER BY region_name;"
-```
+# States with cached metrics
+sqlite3 data/forestwatch.db "SELECT DISTINCT region_name, method, tree_cover_threshold FROM forest_metrics WHERE region_type='state' ORDER BY region_name;"
 
-### Count Cached Metrics
-```bash
+# Count cached metrics
 sqlite3 data/forestwatch.db "SELECT COUNT(*) FROM forest_metrics;"
+
+# Remaining states (not yet computed)
+sqlite3 data/forestwatch.db "SELECT name FROM states WHERE name NOT IN (SELECT DISTINCT region_name FROM forest_metrics WHERE region_type='state') ORDER BY name;"
 ```
 
-### Detailed Metrics for States
-```bash
-sqlite3 data/forestwatch.db "SELECT region_type, region_name, state_name, forest_area_ha, forest_cover_pct, annual_loss_ha, net_change_ha FROM forest_metrics WHERE region_type='state' ORDER BY region_name;"
-```
+Check cache stats via Python:
 
-### Remaining States (Not Yet Computed)
 ```bash
-sqlite3 data/forestwatch.db "
-SELECT name FROM states WHERE name NOT IN (
-  SELECT DISTINCT region_name FROM forest_metrics WHERE region_type='state'
-) ORDER BY name;
-"
-```
-
-### Check Cache Stats via Python
-```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -c "
-from scripts.database import get_metrics_stats
-print(get_metrics_stats())
-"
+python -c "from scripts.database import get_metrics_stats; print(get_metrics_stats())"
 ```
 
 ---
 
 ## Precomputation
 
-### Full Precomputation (All States + Districts)
-⚠️ **SLOW** — GEE restricted mode (~10 min/state, ~50 hours for districts)
-```bash
-export EE_PROJECT=satellitedata-515017
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python scripts/precompute_metrics.py
-```
+Both scripts require `EE_PROJECT` to be set and accept `--dataset hansen|dw` (default: `hansen`).
 
-### Demo Precomputation (16 Major States + 5 Districts Each)
-✅ **FASTER** — ~30-60 minutes
 ```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python scripts/precompute_demo.py
-```
+# Demo precomputation (16 major states + up to 5 districts each)
+python scripts/precompute_demo.py
 
-### Stop Precomputation
-```bash
-pkill -f "precompute_metrics.py"
-```
-
-### Check Precomputation Progress
-```bash
-# Current state count
-sqlite3 data/forestwatch.db "SELECT COUNT(DISTINCT region_name) FROM forest_metrics WHERE region_type='state';"
-
-# Remaining states
-sqlite3 data/forestwatch.db "
-SELECT name FROM states WHERE name NOT IN (
-  SELECT DISTINCT region_name FROM forest_metrics WHERE region_type='state'
-) ORDER BY name;
-"
+# Full precomputation (all Indian states + districts)
+python scripts/precompute_metrics.py
 ```
 
 ---
 
-## Frontend
+## GEE Authentication & Verification
 
-### Access Web App
-Open in browser: **http://localhost:8000**
-
-### Frontend Files Location
-- HTML: `webmap/frontend/index.html`
-- CSS: `webmap/frontend/style.css`
-- JS: `webmap/frontend/app.js`
-
----
-
-## GEE Authentication
-
-### Check Current Project
 ```bash
-echo $EE_PROJECT
-```
+# First-time OAuth (reads EE_PROJECT from environment)
+python init.py
 
-### Authenticate GEE (First Time)
-```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -c "
-import ee
-ee.Authenticate()
-ee.Initialize(project='satellitedata-515017')
-print('Authenticated!')
-"
-```
-
-### Test GEE Connection
-```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -c "
-import ee
-ee.Initialize(project='satellitedata-515017')
-print('EE OK')
-fc = ee.FeatureCollection('FAO/GAUL/2025/level1').filter(ee.Filter.eq('GAUL0_NAME', 'India'))
-print('States:', fc.size().getInfo())
-"
+# Quick GEE check (requires EE_PROJECT env var)
+python -c "import os, ee; ee.Initialize(project=os.environ['EE_PROJECT']); print('States:', ee.FeatureCollection('FAO/GAUL/2025/level1').filter(ee.Filter.eq('GAUL0_NAME', 'India')).size().getInfo())"
 ```
 
 ---
@@ -198,69 +189,54 @@ print('States:', fc.size().getInfo())
 ```
 satelliteDeforestation/
 ├── scripts/
-│   ├── metrics.py          # Forest metrics computation
-│   ├── cost_surface.py     # Cost surface for routing
-│   ├── route.py            # Least-cost path routing
-│   ├── database.py         # SQLite database operations
-│   ├── precompute_metrics.py  # Full precomputation
+│   ├── metrics_hansen.py       # Forest metrics & routing cost grid (Hansen GFC)
+│   ├── metrics.py              # Legacy Dynamic World metrics helper
+│   ├── cost_surface.py         # Composite ecological cost surface
+│   ├── route.py                # GEE detour & alternative routing
+│   ├── route_local.py          # Local Dijkstra/A* & alternative routes
+│   ├── change_detection.py     # C1 Sentinel-2 + Hansen change detection
+│   ├── compliance.py           # C2 Boundary compliance screening
+│   ├── impact.py               # C3 Fragmentation & ecological risk score
+│   ├── accuracy_assessment.py  # M2 Confusion matrix & point sampling
+│   ├── database.py             # SQLite WAL cache
+│   ├── db_migrate.py           # SQLite -> PostGIS migrator
+│   ├── export_tiles.py         # GEE -> GCS COG exporter
+│   ├── precompute_metrics.py   # Full precomputation
 │   └── precompute_demo.py      # Demo precomputation
+├── tile_server/
+│   └── cache.py                # TTL MapIdCache + TileByteCache
 ├── webmap/
 │   ├── backend/
-│   │   └── main.py         # FastAPI backend
+│   │   └── main.py             # FastAPI backend & PNG tile proxy
 │   └── frontend/
-│       ├── index.html      # Main HTML
-│       ├── style.css       # Styles
-│       └── app.js          # Map application
+│       ├── index.html          # Main HTML
+│       ├── style.css           # Styles
+│       └── app.js              # Map application
+├── database/
+│   └── schema.sql              # PostgreSQL + PostGIS schema
+├── tests/                      # Offline unit & API tests
 ├── data/
-│   └── forestwatch.db      # SQLite database
+│   └── forestwatch.db          # SQLite database (git-ignored)
 └── docs/
-    ├── manual-commands.md  # This file
-    ├── decisions.md        # Project decisions
-    ├── local-steps.md      # Local processing log
-    └── setup.md            # Setup guide
+    ├── manual-commands.md      # This file
+    ├── decisions.md            # Project decisions (D1–D10)
+    ├── boundary_source.md      # M4 boundary source & compliance rules
+    ├── local-steps.md          # Local processing log
+    ├── accuracy.md             # M2 accuracy methodology
+    ├── limitations-analysis.md # Prototype limitations analysis
+    └── setup.md                # Setup guide
 ```
 
 ---
 
 ## Common Issues
 
-### "Waiting for localhost..." in Browser
-**Cause**: Forest cover tile layer generates temporary GEE tokens that expire.
-**Fix**: Forest cover layer is disabled by default in `app.js`. Uncomment line 88 to enable (requires persistent tile server).
+### Tile Layers Fail or Return HTTP 503
+**Cause**: `EE_PROJECT` is not set or GEE credentials expired. Tile layers (`/tiles/forest-cover/{z}/{x}/{y}.png`, `/tiles/forest-loss/{z}/{x}/{y}.png`, `/tiles/cost-surface/{z}/{x}/{y}.png`) are proxied server-side via `tile_server/cache.py` (45-min `MapIdCache` + auto-refresh on `401`/`403`).
+**Fix**: Set `EE_PROJECT=<your-ee-project-id>`, verify credentials (`python init.py` or `GOOGLE_APPLICATION_CREDENTIALS`), and restart the backend.
 
-### GEE Quota Exceeded / Restricted Mode
-**Symptom**: `UserWarning: Your project has exceeded its noncommercial compute quota`
-**Impact**: ~10 min per state computation
-**Workaround**: Use demo precomputation for development
-
-### ModuleNotFoundError: No module named 'ee'
-**Fix**: Use venv python:
-```bash
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python ...
-```
-
-### Port 8000 Already in Use
-```bash
-pkill -f "uvicorn webmap.backend.main:app"
-# Then restart
-```
-
----
-
-## Quick Start (New Terminal)
-
-```bash
-# 1. Start backend
-cd /home/incognitux/Projects/devStuff/satelliteDeforestation
-export EE_PROJECT=satellitedata-515017
-/home/incognitux/Projects/devStuff/satelliteDeforestation/.venv/bin/python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 &
-
-# 2. Test API
-curl http://localhost:8000/health
-
-# 3. Open browser
-# http://localhost:8000
-```
+### `ModuleNotFoundError: No module named 'ee'`
+**Fix**: Activate `.venv` or invoke `.venv` Python directly (`.\.venv\Scripts\python.exe` on Windows, `.venv/bin/python` on Linux/macOS) after `pip install -r requirements.txt`.
 
 ---
 
@@ -268,9 +244,9 @@ curl http://localhost:8000/health
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `EE_PROJECT` | `satellitedata-515017` | Google Cloud project for Earth Engine |
-
-Set in shell or `.env` file:
-```bash
-export EE_PROJECT=your-project-id
-```
+| `EE_PROJECT` | *(Required)* | Google Cloud project ID for Earth Engine (no hardcoded fallback) |
+| `GOOGLE_APPLICATION_CREDENTIALS` | — | Path to GCP service account JSON key |
+| `FORESTWATCH_DB_PATH` | `data/forestwatch.db` | Override SQLite cache path |
+| `FORESTWATCH_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Allowed CORS origins |
+| `DATABASE_URL` | — | PostgreSQL + PostGIS DSN for `scripts/db_migrate.py` |
+| `GCS_BUCKET` | — | Target GCS bucket for `scripts/export_tiles.py` |
