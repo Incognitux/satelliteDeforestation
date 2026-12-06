@@ -240,7 +240,7 @@ def main(use_hansen: bool = True):
     print(f"Districts:  {district_success}/{district_total} succeeded (first 5 per state)")
 
     stats = get_metrics_stats()
-    print(f"\nDatabase metrics cached:")
+    print("\nDatabase metrics cached:")
     print(f"  Total:    {stats.get('total', 0)}")
     print(f"  States:   {stats.get('state', 0)}")
     print(f"  Districts:{stats.get('district', 0)}")
