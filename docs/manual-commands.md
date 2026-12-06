@@ -37,6 +37,15 @@ python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload
 python -m unittest discover -s tests -v
 ```
 
+### Lint, Type-Check & Syntax Gates (Matches CI)
+
+```bash
+ruff check .
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+python -m compileall -q scripts tile_server webmap/backend init.py tests
+node --check webmap/frontend/app.js
+```
+
 ### Dry-Run Database Migration Check (`scripts/db_migrate.py`)
 
 ```bash
@@ -216,7 +225,7 @@ satelliteDeforestation/
 │   └── schema.sql              # PostgreSQL + PostGIS schema
 ├── tests/                      # Offline unit & API tests
 ├── data/
-│   └── forestwatch.db          # SQLite database (git-ignored)
+│   └── forestwatch.db          # Pre-populated SQLite WAL cache (sidecars git-ignored)
 └── docs/
     ├── manual-commands.md      # This file
     ├── decisions.md            # Project decisions (D1–D10)

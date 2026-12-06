@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Python `3.10+` (`pyproject.toml`, CI runs on Python `3.11` and `3.14`)
+- Python `3.10+` (`pyproject.toml`; CI pinned to Python `3.14`)
 - Google Cloud project with Earth Engine API enabled
 - Earth Engine account registered (https://earthengine.google.com/)
 
@@ -86,6 +86,22 @@ Run the offline unit and API wiring test suite (uses mocked Earth Engine, no GEE
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+### Code Quality & CI Gates
+
+```bash
+# Lint (E, F, W rules in pyproject.toml)
+ruff check .
+
+# Type-check infrastructure & GEE pipeline imports
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+
+# Bytecode & frontend JS syntax checks
+python -m compileall -q scripts tile_server webmap/backend init.py tests
+node --check webmap/frontend/app.js
+```
+
+> **Contributor note on `mypy` + `earthengine-api`:** `pyproject.toml` enables `warn_return_any = true` and `disallow_untyped_defs = true`. Use `typing.cast(ee.Image / ee.Geometry, ...)` when returning `ee` expressions (`@accept_opt_prefix` methods and `.clip()`), guard `.getInfo()` against `None`, and pass integer `maxPixels=1_000_000_000` (not `1e9`).
 
 ## Running the GEE Check Notebook
 

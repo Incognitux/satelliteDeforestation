@@ -60,7 +60,7 @@ Records of all DECISION items from TASKS.md.
 
 ## D8. D1 & T1 — Database Persistence & Persistent Tile Serving
 - **Status**: Selected Default (Pending Team Sign-off)
-- **D1 (Storage & Job State)**: Keep **SQLite in WAL mode** (`scripts/database.py:45-52`, `data/forestwatch.db`) + thread-safe bounded in-memory job cache (`_jobs_lock`, `jobs` dict, `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` in `webmap/backend/main.py:92-93, 165-206`) for low-latency local/single-node deployments, with a **PostgreSQL + PostGIS** schema and migration CLI (`database/schema.sql`, `scripts/db_migrate.py`) prepared for concurrent multi-worker access and spatial indexing.
+- **D1 (Storage & Job State)**: Keep **SQLite in WAL mode** (`scripts/database.py:45-52`, `data/forestwatch.db`) + thread-safe bounded in-memory job cache (`_jobs_lock`, `jobs` dict, `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` in `webmap/backend/main.py:92-93, 162-206`) for low-latency local/single-node deployments, with a **PostgreSQL + PostGIS** schema and migration CLI (`database/schema.sql`, `scripts/db_migrate.py`) prepared for concurrent multi-worker access and spatial indexing.
 - **T1 (Tile Serving)**: Proxy all `/tiles/*` PNG responses server-side via `TileServerCache` (`tile_server/cache.py`: 45-min `MapIdCache` with single-flight locking + 60-min `TileByteCache` + pooled `requests.Session` in `webmap/backend/main.py:1044-1082`) rather than redirecting browsers with raw GEE tokens, paired with a **COG exporter** (`scripts/export_tiles.py` for Cloud Storage + CDN pre-rendered tiles).
 
 ## D9. P1 — Python Version, Packaging, Linting & License

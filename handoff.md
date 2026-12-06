@@ -53,7 +53,7 @@ database/
 └── schema.sql                # PostgreSQL + PostGIS schema
 tests/                        # Offline unit & API wiring tests (mocked GEE)
 notebooks/                    # Exploration notebooks (keep outputs cleared)
-data/                         # Small inputs + git-ignored forestwatch.db
+data/                         # Small inputs + pre-populated SQLite cache (forestwatch.db)
 docs/                         # Decisions, setup, boundary rules, local steps, CLI reference
 ```
 
@@ -62,7 +62,7 @@ docs/                         # Decisions, setup, boundary rules, local steps, C
 ## Quick Start
 
 ### Prerequisites
-- Python `3.10+` (CI tests `3.11` and `3.14`)
+- Python `3.10+` (CI pinned to Python `3.14` in `.github/workflows/ci.yml`)
 - Google Cloud Project with Earth Engine API enabled (`EE_PROJECT` env var — **no hardcoded default**)
 - Earth Engine OAuth or service account credentials
 
@@ -122,7 +122,7 @@ python -m venv .venv
 | Forest Corridor Width | `2000 m` | `webmap/backend/main.py:88` |
 | Local Routing Scale | `100 m` (auto-scales under 220k px) | `webmap/backend/main.py:907`, `scripts/metrics_hansen.py:453` |
 | Road / Rail Constraints | Road: `30°` max slope, `60 m` corridor; Rail: `2°`, `30 m` | `webmap/backend/main.py:912-913` |
-| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` | `webmap/backend/main.py:92-93, 165-206` |
+| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` | `webmap/backend/main.py:92-93, 162-206` |
 | Max GeoJSON Payload | `500 KB` (`500 * 1024` bytes) | `webmap/backend/main.py:91` |
 
 ---
@@ -177,7 +177,7 @@ state = {
 ## Caching & Tile Proxy Architecture
 
 - **Pre-compressed GeoJSON + In-Memory Boundary Cache:** `scripts/database.py` caches states/districts in memory behind `_cache_lock`, and `webmap/backend/main.py` maintains pre-serialized and gzip-compressed GeoJSON byte buffers (`_states_json_bytes`, `_states_gzip_bytes`, `_districts_payload_cache`) serving `Accept-Encoding: gzip` directly with `Cache-Control: public, max-age=3600`.
-- **SQLite WAL Mode:** `scripts/database.py:45-52` enables `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;`, and `PRAGMA busy_timeout=5000;` on `data/forestwatch.db` (git-ignored). Tables: `states`, `districts`, `forest_metrics` (with `method` and `tree_cover_threshold` columns and `idx_metrics_unique_norm`).
+- **SQLite WAL Mode:** `scripts/database.py:45-52` enables `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;`, and `PRAGMA busy_timeout=5000;` on `data/forestwatch.db` (WAL/journal sidecars `*.db-wal`, `*.db-shm`, `*.db-journal` are git-ignored). Tables: `states`, `districts`, `forest_metrics` (with `method` and `tree_cover_threshold` columns and `idx_metrics_unique_norm`).
 - **Server-Side PNG Tile Proxy (`tile_server/cache.py`):**
   - `MapIdCache` caches GEE `getMapId` metadata for **45 minutes** (`DEFAULT_MAP_ID_TTL_SECONDS = 2700`) with single-flight locking so concurrent pan/zoom requests trigger only one `getMapId` call.
   - `TileByteCache` caches rendered PNG tile bytes (default **60 minutes** TTL, `2048` entries, `128 MB` max) and fetches upstream GEE tiles via a pooled `requests.Session` (`_http_session`).
@@ -226,6 +226,17 @@ state = {
 | [`scripts/database.py`](scripts/database.py) | SQLite WAL cache |
 | [`scripts/db_migrate.py`](scripts/db_migrate.py) | SQLite -> PostgreSQL/PostGIS migration CLI |
 | [`scripts/export_tiles.py`](scripts/export_tiles.py) | GEE -> GCS COG export CLI |
+
+---
+
+## CI & Type-Safety Conventions (`ruff` + `mypy`)
+
+- **Ruff (`pyproject.toml` `[tool.ruff.lint]`):** Enforces `select = ["E", "F", "W"]` (`ignore = ["E402", "E501"]`), including `F541` (no empty f-strings) and `W292` (trailing newline at EOF on every `.py` file).
+- **Mypy (`pyproject.toml` `[tool.mypy]`):** Enforces `warn_return_any = true` and `disallow_untyped_defs = true` across `scripts/database.py`, `scripts/db_migrate.py`, `scripts/export_tiles.py`, `tile_server`, and their transitive imports (`metrics_hansen.py`, `cost_surface.py`, `metrics.py`):
+  - Wrap `ee.Geometry.Rectangle(...)`, `ee.Image(...).clip(...)`, `.select(...)`, and `.filterDate(...)` return paths in `typing.cast(ee.Image / ee.Geometry, ...)` because `earthengine-api` `@_utils.accept_opt_prefix` decorators return `Any`.
+  - Guard `.getInfo()` results against `None` (`or {}` / `float(... or 0.0)`) before indexing or dividing.
+  - Pass integer literals (`maxPixels=1_000_000_000`) instead of `1e9` floats to `reduceRegion()`.
+  - Annotate all inner helper functions (e.g., `_dims(...) -> Tuple[...]`).
 
 ---
 

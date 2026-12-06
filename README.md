@@ -46,7 +46,7 @@ An interactive web application for monitoring forest cover in India and generati
 │   └── schema.sql              # PostgreSQL 15+ / PostGIS 3+ schema (D1)
 ├── tests/                      # Offline unit & API wiring tests (mocked GEE)
 ├── data/
-│   └── forestwatch.db          # SQLite database (git-ignored, generated locally)
+│   └── forestwatch.db          # Pre-populated SQLite WAL cache (WAL sidecars git-ignored)
 ├── notebooks/                  # Exploration notebooks (outputs kept cleared)
 ├── docs/                       # Decisions, setup, boundary rules, local steps, CLI reference
 ├── init.py                     # Interactive Earth Engine OAuth helper (requires EE_PROJECT)
@@ -57,7 +57,7 @@ An interactive web application for monitoring forest cover in India and generati
 
 ### Prerequisites
 
-- Python `3.10+` (tested on Python `3.11–3.14`)
+- Python `3.10+` (CI pinned to Python `3.14`; tested on Python `3.14.3`)
 - Google Cloud Project with the Earth Engine API enabled
 - Earth Engine user OAuth credentials or a Google Cloud service account key
 
@@ -126,11 +126,25 @@ Navigate to **http://localhost:8000**.
 
 *(For auto-reload during development: `python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload`.)*
 
-### 5. Run Offline Unit Tests
+### 5. Run Offline Tests & CI Checks
 
 ```bash
+# Offline unit & ASGI security/performance tests (41 tests, mocked GEE)
 python -m unittest discover -s tests -v
+
+# CI lint, type-check, bytecode, and frontend syntax gates
+ruff check .
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+python -m compileall -q scripts tile_server webmap/backend init.py tests
+node --check webmap/frontend/app.js
 ```
+
+## Security & Performance Architecture
+
+- **API Hardening (`webmap/backend/main.py`):** Explicit CORS origin allowlist (`FORESTWATCH_CORS_ORIGINS`, `allow_credentials=False`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, sanitized HTTP 500/job errors, India bounds (`[68.0, 6.0, 98.0, 38.0]`) and `500 KB` GeoJSON payload limits, and a thread-safe bounded async job store (`MAX_JOBS=500`, `3600s` TTL).
+- **Zero Client-Side GEE Token Exposure:** Tile endpoints proxy PNG bytes server-side via `TileServerCache` (`tile_server/cache.py`: 45-min `MapIdCache` with single-flight coalescing + 60-min `TileByteCache` + pooled `requests.Session`) and `Cache-Control: public, max-age=3600`.
+- **XSS-Safe Frontend (`webmap/frontend/app.js`):** All API/GeoJSON-derived text is escaped or built via DOM `textContent` nodes, with `AbortController` request cancellation and mutually exclusive right drawers.
+- **Low-Latency Caching:** Pre-serialized & gzip-compressed GeoJSON byte buffers for `/api/states` (`8.28 ms` warm median) and `/api/districts` (`4.28 ms` warm median) backed by SQLite WAL mode (`scripts/database.py`) and `asyncio.to_thread` non-blocking handlers.
 
 ## Configuration
 
