@@ -26,15 +26,25 @@ from metrics_hansen import (
     compute_metrics_hansen,
     compute_forest_crossed_by_line_hansen,
     export_cost_grid_for_routing,
+    export_cost_grid_geotiff_async,
+    check_export_task,
+    list_export_tasks,
+    create_composite_cost_surface_for_export,
     get_forest_mask_year,
     get_annual_loss_mask,
     DEFAULT_TREE_COVER_THRESHOLD,
     MIN_MAPPING_UNIT_HA,
     PERSISTENCE_YEARS
 )
-from cost_surface import create_forest_cost_surface, create_composite_cost_surface
+from cost_surface import create_forest_cost_surface, create_composite_cost_surface, INFRASTRUCTURE_WEIGHTS
 from route import compute_route_comparison, validate_points_in_india
-from route_local import compute_route_local, compute_route_gee_hansen, RoutingConfig
+from route_local import (
+    compute_route_local,
+    compute_route_gee_hansen,
+    compute_route_from_geotiff,
+    compute_route_comparison_local,
+    RoutingConfig
+)
 from database import get_metrics as get_cached_metrics, get_state_geometry, get_district_geometry, get_metrics_stats
 
 # ============================================
@@ -128,8 +138,33 @@ app.add_middleware(
 class RouteRequest(BaseModel):
     start: List[float]  # [lon, lat]
     end: List[float]    # [lon, lat]
-    infrastructure_type: Optional[str] = "road"  # "road" | "railway"
+    infrastructure_type: Optional[str] = "road"  # "road" | "rail" | "pipeline" | "transmission"
     use_local_routing: Optional[bool] = True  # Use local Dijkstra vs GEE detour
+    buffer_km: Optional[float] = None  # Adaptive corridor buffer (km) if omitted
+
+class RouteExportRequest(BaseModel):
+    """Request to export cost grid as GeoTIFF for wide-corridor routing."""
+    start: List[float]  # [lon, lat]
+    end: List[float]    # [lon, lat]
+    infrastructure_type: Optional[str] = "road"
+    buffer_km: Optional[float] = 20  # Wide buffer for true least-cost path (10-20km)
+    routing_scale: Optional[int] = 100  # Resolution in meters
+    include_protected: Optional[bool] = True
+    include_corridors: Optional[bool] = True
+    include_rivers: Optional[bool] = False
+    include_slope: Optional[bool] = True
+    tree_cover_threshold: Optional[int] = DEFAULT_TREE_COVER_THRESHOLD
+    year: Optional[int] = 2024
+
+class RouteFromGeoTIFFRequest(BaseModel):
+    """Request to compute route from pre-exported GeoTIFF."""
+    start: List[float]  # [lon, lat]
+    end: List[float]    # [lon, lat]
+    infrastructure_type: Optional[str] = "road"
+    cost_tiff_path: str  # Path to GeoTIFF on server
+    barrier_tiff_path: Optional[str] = None  # Optional barrier mask
+    corridor_width_m: Optional[float] = 2000  # For forest crossing calculation
+    year: Optional[int] = 2024
 
 class MetricsRequest(BaseModel):
     geometry: Dict[str, Any]  # GeoJSON geometry
@@ -393,16 +428,17 @@ async def generate_route(request: RouteRequest):
         direct = compute_direct_route(request.start, request.end)
         distance_km = direct['distanceKm']
 
-        # Use local routing only for shorter distances to avoid pixel limit
-        use_local = request.use_local_routing and distance_km < 100
+        # Adaptive corridor buffer so A* can route around forests at any distance
+        buffer_km = request.buffer_km if request.buffer_km is not None else max(10.0, min(40.0, distance_km * 0.2))
 
-        if use_local:
-            # Export cost grid and run local Dijkstra
+        if request.use_local_routing:
+            # Export cost grid and run local A* (create_cost_grid_from_gee scales resolution to stay under 262k pixels)
             cost_grid_data = export_cost_grid_for_routing(
                 start=request.start,
                 end=request.end,
-                buffer_km=2,  # Small buffer for local routing
+                buffer_km=buffer_km,
                 year=2024,
+                tree_cover_threshold=TREE_COVER_THRESHOLD,
                 infrastructure_type=request.infrastructure_type,
                 routing_scale=100
             )
@@ -417,52 +453,71 @@ async def generate_route(request: RouteRequest):
 
             local_result = compute_route_local(cost_grid_data, config)
 
-            # Compute forest crossed for both using Hansen (consistent threshold & wider corridor)
-            direct_forest_ha = compute_forest_crossed_by_line_hansen(
-                direct['geometry']['coordinates'],
-                FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
-            )
-            eco_forest_ha = compute_forest_crossed_by_line_hansen(
-                local_result['geometry']['coordinates'],
-                FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
-            )
+            if local_result.get('method') == 'local_dijkstra_fallback':
+                result = compute_route_gee_hansen(
+                    start=request.start,
+                    end=request.end,
+                    corridor_width_m=1000,
+                    year=2024,
+                    tree_cover_threshold=TREE_COVER_THRESHOLD,
+                    infrastructure_type=request.infrastructure_type
+                )
+            else:
+                # Compute forest crossed for both using Hansen (consistent threshold & wider corridor)
+                direct_forest_ha = compute_forest_crossed_by_line_hansen(
+                    direct['geometry']['coordinates'],
+                    FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
+                )
+                eco_forest_ha = compute_forest_crossed_by_line_hansen(
+                    local_result['geometry']['coordinates'],
+                    FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
+                )
 
-            direct_impact = direct_forest_ha / direct['distanceKm'] if direct['distanceKm'] > 0 else 0
-            eco_impact = eco_forest_ha / local_result['distanceKm'] if local_result['distanceKm'] > 0 else 0
+                # Guard: eco route should never cross more forest than direct route
+                if eco_forest_ha > direct_forest_ha or (direct_forest_ha == 0 and local_result['distanceKm'] > direct['distanceKm']):
+                    eco_geom = direct['geometry']
+                    eco_dist = direct['distanceKm']
+                    eco_forest_ha = direct_forest_ha
+                else:
+                    eco_geom = local_result['geometry']
+                    eco_dist = local_result['distanceKm']
 
-            savings_percent = ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100) if direct_forest_ha > 0 else 0
+                direct_impact = direct_forest_ha / direct['distanceKm'] if direct['distanceKm'] > 0 else 0
+                eco_impact = eco_forest_ha / eco_dist if eco_dist > 0 else 0
 
-            result = {
-                'ecoRoute': {
-                    'geometry': local_result['geometry'],
-                    'distanceKm': local_result['distanceKm'],
-                    'forestCrossedHa': round(eco_forest_ha, 2),
-                    'impactScore': round(eco_impact, 3)
-                },
-                'directRoute': {
-                    'geometry': direct['geometry'],
-                    'distanceKm': direct['distanceKm'],
-                    'forestCrossedHa': round(direct_forest_ha, 2),
-                    'impactScore': round(direct_impact, 3)
-                },
-                'comparison': {
-                    'eco': {
-                        'distanceKm': local_result['distanceKm'],
+                savings_percent = ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100) if direct_forest_ha > 0 else 0
+
+                result = {
+                    'ecoRoute': {
+                        'geometry': eco_geom,
+                        'distanceKm': eco_dist,
                         'forestCrossedHa': round(eco_forest_ha, 2),
                         'impactScore': round(eco_impact, 3)
                     },
-                    'direct': {
+                    'directRoute': {
+                        'geometry': direct['geometry'],
                         'distanceKm': direct['distanceKm'],
                         'forestCrossedHa': round(direct_forest_ha, 2),
                         'impactScore': round(direct_impact, 3)
                     },
-                    'savings': {
-                        'forestHa': round(direct_forest_ha - eco_forest_ha, 2),
-                        'percentReduction': round(savings_percent, 1)
-                    }
-                },
-                'method': 'local_dijkstra'
-            }
+                    'comparison': {
+                        'eco': {
+                            'distanceKm': eco_dist,
+                            'forestCrossedHa': round(eco_forest_ha, 2),
+                            'impactScore': round(eco_impact, 3)
+                        },
+                        'direct': {
+                            'distanceKm': direct['distanceKm'],
+                            'forestCrossedHa': round(direct_forest_ha, 2),
+                            'impactScore': round(direct_impact, 3)
+                        },
+                        'savings': {
+                            'forestHa': round(direct_forest_ha - eco_forest_ha, 2),
+                            'percentReduction': round(savings_percent, 1)
+                        }
+                    },
+                    'method': 'local_dijkstra'
+                }
         else:
             # Use GEE detour method with Hansen GFC cost surface
             result = compute_route_gee_hansen(
@@ -494,6 +549,173 @@ async def generate_route(request: RouteRequest):
             return JSONResponse(content=result)
         except Exception as e2:
             raise HTTPException(status_code=500, detail=f"Failed to generate route: {str(e2)}")
+
+
+# ============================================
+# Async GeoTIFF Export & Wide-Corridor Routing Endpoints
+# ============================================
+
+@app.post("/api/route/export")
+async def export_cost_grid(request: RouteExportRequest):
+    """
+    Export cost grid as GeoTIFF to Google Drive via GEE Export API (async).
+
+    This enables true least-cost path routing with 10-20km+ search corridors.
+    The export runs asynchronously; poll /api/route/export/status/{task_id} for completion.
+
+    Args:
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        infrastructure_type: 'road', 'rail', 'pipeline', 'transmission'
+        buffer_km: Buffer around line (km) - 10-20km for wide search
+        routing_scale: Resolution in meters (100m recommended)
+        include_protected: Include WDPA protected areas as barriers
+        include_corridors: Include wildlife corridors as high cost
+        include_rivers: Include river crossing cost
+        include_slope: Include terrain slope
+        tree_cover_threshold: Forest definition threshold
+        year: Year for forest cover
+
+    Returns:
+        Dict with task_id, status, and metadata for polling
+    """
+    try:
+        # Validate points
+        is_valid, error = validate_points_in_india([request.start, request.end])
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=error)
+
+        # Start async export
+        result = export_cost_grid_geotiff_async(
+            start=request.start,
+            end=request.end,
+            buffer_km=request.buffer_km,
+            year=request.year,
+            tree_cover_threshold=request.tree_cover_threshold,
+            infrastructure_type=request.infrastructure_type,
+            routing_scale=request.routing_scale,
+            include_protected=request.include_protected,
+            include_corridors=request.include_corridors,
+            include_rivers=request.include_rivers,
+            include_slope=request.include_slope
+        )
+
+        return JSONResponse(content={
+            'task_id': result['task_id'],
+            'status': 'running',
+            'message': result['message'],
+            'buffer_km': request.buffer_km,
+            'infrastructure_type': request.infrastructure_type,
+            'routing_scale': request.routing_scale
+        })
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to start export: {str(e)}")
+
+
+@app.get("/api/route/export/status/{task_id}")
+async def check_export_status(task_id: str):
+    """
+    Check status of a GeoTIFF export task.
+
+    Args:
+        task_id: Task ID from /api/route/export
+
+    Returns:
+        Dict with status, state, and error_message if failed
+    """
+    try:
+        result = check_export_task(task_id)
+        return JSONResponse(content=result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to check export status: {str(e)}")
+
+
+@app.get("/api/route/export/tasks")
+async def list_export_tasks_endpoint(
+    states: Optional[str] = Query(None, description="Comma-separated task states to filter")
+):
+    """
+    List all GEE export tasks.
+
+    Args:
+        states: Comma-separated states (RUNNING, READY, COMPLETED, FAILED)
+
+    Returns:
+        List of task info dicts
+    """
+    try:
+        state_list = states.split(',') if states else None
+        tasks = list_export_tasks(state_list)
+        return JSONResponse(content={'tasks': tasks})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list export tasks: {str(e)}")
+
+
+@app.post("/api/route/from-geotiff")
+async def route_from_geotiff(request: RouteFromGeoTIFFRequest):
+    """
+    Compute least-cost route from a pre-exported GeoTIFF cost surface.
+
+    This is the high-quality routing endpoint for wide corridors (10-20km+).
+    The GeoTIFF must be pre-exported via /api/route/export and downloaded to the server.
+
+    Args:
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        infrastructure_type: 'road', 'rail', 'pipeline', 'transmission'
+        cost_tiff_path: Path to cost surface GeoTIFF on server
+        barrier_tiff_path: Optional barrier mask GeoTIFF
+        corridor_width_m: Corridor width for forest crossing calculation
+        year: Year for forest cover
+
+    Returns:
+        Route comparison dict with ecoRoute, directRoute, comparison
+    """
+    try:
+        # Validate points
+        is_valid, error = validate_points_in_india([request.start, request.end])
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=error)
+
+        # Check if GeoTIFF exists
+        if not os.path.exists(request.cost_tiff_path):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Cost GeoTIFF not found: {request.cost_tiff_path}. Export first via /api/route/export and download to server."
+            )
+
+        # Compute route comparison
+        result = compute_route_comparison_local(
+            start=request.start,
+            end=request.end,
+            cost_tiff_path=request.cost_tiff_path,
+            infrastructure_type=request.infrastructure_type,
+            corridor_width_m=request.corridor_width_m,
+            year=request.year,
+            barrier_tiff_path=request.barrier_tiff_path
+        )
+
+        return JSONResponse(content=result)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to compute route from GeoTIFF: {str(e)}")
+
+
+@app.get("/api/cost-surface/weights")
+async def get_cost_surface_weights():
+    """
+    Get infrastructure-specific cost surface weight presets.
+
+    Returns:
+        Dict with weight configurations for each infrastructure type
+    """
+    return JSONResponse(content=INFRASTRUCTURE_WEIGHTS)
+
 
 # ============================================
 # Tile Endpoints

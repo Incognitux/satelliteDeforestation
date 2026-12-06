@@ -704,8 +704,8 @@ function initSearch(stateItems) {
 
   state.searchItems = stateItems;
 
-  const stateIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
-  const districtIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>`;
+  const stateIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/></svg>`;
+  const districtIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>`;
 
   input.addEventListener('input', (e) => {
     const query = e.target.value.toLowerCase().trim();
@@ -924,8 +924,16 @@ async function generateRoute() {
   const startInput = document.getElementById('start-point');
   const endInput = document.getElementById('end-point');
   const infraSelect = document.getElementById('infrastructure-type');
+  const modeSelect = document.getElementById('routing-mode');
+  const bufferInput = document.getElementById('routing-buffer');
+  const resolutionSelect = document.getElementById('routing-resolution');
+  const includeProtected = document.getElementById('include-protected');
+  const includeCorridors = document.getElementById('include-corridors');
+  const includeRivers = document.getElementById('include-rivers');
+  const includeSlope = document.getElementById('include-slope');
   const generateBtn = document.getElementById('generate-route');
   const resultsDiv = document.getElementById('route-results');
+  const geotiffStatus = document.getElementById('geotiff-status');
 
   const startLat = parseFloat(startInput.dataset.lat);
   const startLng = parseFloat(startInput.dataset.lng);
@@ -934,27 +942,166 @@ async function generateRoute() {
 
   if (!startLat || !endLat) return;
 
+  const routingMode = modeSelect?.value || 'local';
+  const bufferKm = parseFloat(bufferInput?.value) || 2;
+  const resolution = parseInt(resolutionSelect?.value) || 100;
+
   generateBtn.disabled = true;
   generateBtn.textContent = 'Generating...';
   resultsDiv.classList.add('hidden');
+  if (geotiffStatus) geotiffStatus.classList.add('hidden');
 
   try {
-    const response = await fetch(`${CONFIG.apiBase}/route`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        start: [startLng, startLat], // GeoJSON: [lon, lat]
-        end: [endLng, endLat],
-        infrastructure_type: infraSelect.value
-      })
-    });
+    let data;
 
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.detail || 'Failed to generate route');
+    if (routingMode === 'geotiff') {
+      // Two-step process: export then route
+      geotiffStatus.classList.remove('hidden');
+      geotiffStatus.innerHTML = '<div class="loading-spinner-small"></div> Exporting cost surface to GeoTIFF (this may take 1-3 minutes)...';
+
+      // Step 1: Export cost grid
+      const exportResponse = await fetch(`${CONFIG.apiBase}/route/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: [startLng, startLat],
+          end: [endLng, endLat],
+          infrastructure_type: infraSelect.value,
+          buffer_km: bufferKm,
+          routing_scale: resolution,
+          include_protected: includeProtected?.checked ?? true,
+          include_corridors: includeCorridors?.checked ?? true,
+          include_rivers: includeRivers?.checked ?? false,
+          include_slope: includeSlope?.checked ?? true
+        })
+      });
+
+      if (!exportResponse.ok) {
+        const error = await exportResponse.json();
+        throw new Error(error.detail || 'Failed to start export');
+      }
+
+      const exportData = await exportResponse.json();
+      const taskId = exportData.task_id;
+
+      // Step 2: Poll for export completion
+      geotiffStatus.innerHTML = '<div class="loading-spinner-small"></div> Export running... checking status every 10s';
+
+      let exportComplete = false;
+      for (let attempt = 0; attempt < 30; attempt++) { // Max 5 minutes
+        await new Promise(resolve => setTimeout(resolve, 10000));
+        const statusResponse = await fetch(`${CONFIG.apiBase}/route/export/status/${taskId}`);
+        const statusData = await statusResponse.json();
+
+        if (statusData.status === 'completed' || statusData.state === 'COMPLETED') {
+          exportComplete = true;
+          geotiffStatus.innerHTML = '✅ Export complete! Computing route...';
+          break;
+        } else if (statusData.status === 'failed' || statusData.state === 'FAILED') {
+          throw new Error(`Export failed: ${statusData.error_message || 'Unknown error'}`);
+        }
+        geotiffStatus.innerHTML = `<div class="loading-spinner-small"></div> Export running... (${(attempt + 1) * 10}s elapsed)`;
+      }
+
+      if (!exportComplete) {
+        throw new Error('Export timed out. Check Google Drive for the GeoTIFF and try routing from file.');
+      }
+
+      // Step 3: Route from GeoTIFF
+      // Note: User must manually download the GeoTIFF from Google Drive to the server
+      // For now, we'll show instructions
+      const expectedFilename = `${exportData.task_name}.tif`;
+      geotiffStatus.innerHTML = `
+        <strong>Export complete!</strong>
+        <p>Download <code>${expectedFilename}</code> from Google Drive → ForestWatch_Routing folder</p>
+        <p>Place it in <code>data/routing_exports/</code> on the server, then click "Route from GeoTIFF" below.</p>
+        <button id="route-from-geotiff-btn" class="btn btn-secondary" style="margin-top: 8px;">
+          Route from GeoTIFF (after manual download)
+        </button>
+      `;
+
+      // Add handler for the route-from-geotiff button
+      const routeFromGeoTiffBtn = document.getElementById('route-from-geotiff-btn');
+      if (routeFromGeoTiffBtn) {
+        routeFromGeoTiffBtn.addEventListener('click', async () => {
+          geotiffStatus.innerHTML = '<div class="loading-spinner-small"></div> Computing route from GeoTIFF...';
+          try {
+            const routeResponse = await fetch(`${CONFIG.apiBase}/route/from-geotiff`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                start: [startLng, startLat],
+                end: [endLng, endLat],
+                infrastructure_type: infraSelect.value,
+                cost_tiff_path: `data/routing_exports/${expectedFilename}`,
+                corridor_width_m: 2000
+              })
+            });
+
+            if (!routeResponse.ok) {
+              const error = await routeResponse.json();
+              throw new Error(error.detail || 'Failed to generate route from GeoTIFF');
+            }
+
+            data = await routeResponse.json();
+
+            // Render routes
+            renderRoute(data.ecoRoute, 'eco');
+            renderRoute(data.directRoute, 'direct');
+            showRouteComparison(data.comparison);
+
+            geotiffStatus.innerHTML = '✅ Route computed from GeoTIFF!';
+            resultsDiv.classList.remove('hidden');
+
+          } catch (error) {
+            console.error('GeoTIFF routing error:', error);
+            geotiffStatus.innerHTML = `<span style="color: #c62828;">Failed: ${error.message}</span>`;
+          }
+        });
+      }
+
+      return; // Exit early - user needs to download GeoTIFF first
+
+    } else if (routingMode === 'local') {
+      // Local Dijkstra with sampleRectangle (2km buffer)
+      const response = await fetch(`${CONFIG.apiBase}/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: [startLng, startLat],
+          end: [endLng, endLat],
+          infrastructure_type: infraSelect.value,
+          use_local_routing: true
+        })
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.detail || 'Failed to generate route');
+      }
+
+      data = await response.json();
+
+    } else {
+      // GEE Detour (MVP)
+      const response = await fetch(`${CONFIG.apiBase}/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: [startLng, startLat],
+          end: [endLng, endLat],
+          infrastructure_type: infraSelect.value,
+          use_local_routing: false
+        })
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.detail || 'Failed to generate route');
+      }
+
+      data = await response.json();
     }
-
-    const data = await response.json();
 
     // Render eco route
     renderRoute(data.ecoRoute, 'eco');
@@ -1035,8 +1182,9 @@ function showRouteComparison(comparison) {
 
   const { eco, direct } = comparison;
 
-  const ecoIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
-  const directIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/>`;
+const ecoIcon = `<svg viewBox="0 0 24 24" width="1em" height="2em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-0.125em"><path d="M12 2v20M12 2l-6 6h12l-6 6"/></svg>`;
+
+const directIcon = `<svg viewBox="0 0 24 24" width="1em" height="2em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-0.125em"><path d="M5 12h14M12 5v14"/></svg>`;
 
   resultsDiv.innerHTML = `
     <div class="route-comparison-title">Route Comparison</div>
@@ -1249,8 +1397,8 @@ function showLayerInfo(type, feature) {
 
   let html = '';
 
-  const ecoIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
-  const directIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/>`;
+  const ecoIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/></svg>`;
+  const directIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg>`;
 
   if (type === 'state' || type === 'district') {
     html = `

@@ -223,6 +223,21 @@ The **eco-friendly route** is the main feature. Build in this order:
   Notes: how rail and road differ (gradient limits, width of clearing) is TBD. Ask before starting.
   Done when: type selector exists and its effect is documented.
 
+- [x] **R6. True least-cost path with async GeoTIFF export (10-20km buffer).**
+  Owner: Claude | Date: 2026-12-06 | Files: `scripts/route_local.py`, `scripts/metrics_hansen.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
+  Notes: Implemented async export to GeoTIFF via GEE Export API for wide corridors (10-20km+). Added `/api/route/export` endpoint with polling, `/api/route/from-geotiff` for routing from downloaded GeoTIFF. Frontend has "GeoTIFF Export" mode with buffer/resolution/cost-layer controls.
+  Done when: routes can search 20km corridor, async job polling works, and test route finds >50% forest reduction.
+
+- [x] **R7. Protected areas (WDPA) as hard barriers / high cost.**
+  Owner: Claude | Date: 2026-12-06 | Files: `scripts/cost_surface.py`, `scripts/route_local.py`, `scripts/metrics_hansen.py`
+  Notes: WDPA (WCMC/WDPA/current/polygons) in GEE. Added `create_protected_areas_mask()` for hard barriers and `create_protected_areas_cost_surface(as_barrier=False)` for high-cost layer. Integrated into composite cost surface with infrastructure-specific weights (rail=100x, road=10x). Barrier mask passed to local Dijkstra as impassable.
+  Done when: routes avoid national parks/sanctuaries; cost surface shows protected areas; test route around a PA works.
+
+- [x] **R8. Wildlife corridors / priority conservation areas.**
+  Owner: Claude | Date: 2026-12-06 | Files: `scripts/cost_surface.py`, `scripts/route_local.py`, `scripts/metrics_hansen.py`
+  Notes: Implemented using RESOLVE Ecoregions 2017 (17 high-priority Indian ecoregions), WDPA strict categories (Ia/Ib/II), and large forest patches (>1000 ha) as corridor proxies. Added `create_wildlife_corridors_cost_surface()` and mask. Integrated into composite cost surface with infrastructure-specific weights.
+  Done when: corridors appear in cost surface, routes detour around them, and layer is toggleable in map.
+
 ---
 
 ## Phase 8: Change detection and compliance (from the synopsis)

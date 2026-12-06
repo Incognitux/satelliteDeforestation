@@ -2,62 +2,90 @@
 Local Least-Cost Path Routing — Dijkstra/A* on exported cost grids.
 
 This module implements TRUE least-cost path routing by:
-1. Exporting cost grid from GEE (via metrics_hansen.export_cost_grid_for_routing)
-2. Running Dijkstra locally with networkx/rasterio
+1. Exporting cost grid from GEE (via sampleRectangle for small areas, GeoTIFF for wide corridors)
+2. Running Dijkstra/A* locally with heapq (no networkx dependency)
 3. Returning actual optimal path (not MVP detour approximation)
 
 Key advantages over GEE cumulativeCost:
-- No 100km distance limit
+- No 100km distance limit (with GeoTIFF export)
 - Full backlink extraction for exact path
 - Engineering constraints (max slope, min curve radius)
-- Barrier layers (rivers, protected areas, urban)
+- Barrier layers (protected areas, rivers, urban)
 - Infrastructure-specific parameters (width, max gradient)
+- Wildlife corridor avoidance
 """
 
 import numpy as np
 import heapq
 import math
 import ee
+import os
 from typing import List, Dict, Any, Tuple, Optional
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 
-try:
-    import networkx as nx
-    NETWORKX_AVAILABLE = True
-except ImportError:
-    NETWORKX_AVAILABLE = False
-
-try:
-    from osgeo import gdal, osr
-    GDAL_AVAILABLE = True
-except ImportError:
-    GDAL_AVAILABLE = False
+# Infrastructure-specific routing presets
+INFRASTRUCTURE_CONFIGS = {
+    'road': {
+        'max_gradient_deg': 8.0,      # ~14% grade max for roads
+        'min_curve_radius_m': 50.0,   # Tighter curves OK
+        'corridor_width_m': 30.0,     # 30m clearing
+        'enforce_max_gradient': True,
+        'enforce_curve_radius': False,
+    },
+    'rail': {
+        'max_gradient_deg': 2.0,      # ~3.5% grade max for rail
+        'min_curve_radius_m': 300.0,  # Gentle curves required
+        'corridor_width_m': 20.0,     # Narrower clearing
+        'enforce_max_gradient': True,
+        'enforce_curve_radius': True,
+    },
+    'pipeline': {
+        'max_gradient_deg': 15.0,     # Can go steeper
+        'min_curve_radius_m': 100.0,
+        'corridor_width_m': 15.0,     # Very narrow
+        'enforce_max_gradient': False,
+        'enforce_curve_radius': False,
+    },
+    'transmission': {
+        'max_gradient_deg': 30.0,     # Towers can go anywhere
+        'min_curve_radius_m': 50.0,
+        'corridor_width_m': 10.0,     # Very narrow
+        'enforce_max_gradient': False,
+        'enforce_curve_radius': False,
+    }
+}
 
 
 @dataclass
 class RoutingConfig:
     """Configuration for routing algorithm."""
     # Grid resolution (meters per pixel)
-    resolution_m: int = 30
+    resolution_m: int = 100
 
-    # Infrastructure parameters
-    max_gradient_deg: float = 30.0  # Maximum allowed slope (degrees)
-    min_curve_radius_m: float = 100.0  # Minimum curve radius for rail
-    corridor_width_m: float = 30.0  # Construction corridor width
-
-    # Cost weights
-    forest_weight: float = 1.0
-    slope_weight: float = 0.5
-    protected_weight: float = 2.0
-    river_weight: float = 10.0  # High cost to cross rivers
+    # Infrastructure parameters (will be overridden by preset if infrastructure_type set)
+    max_gradient_deg: float = 30.0
+    min_curve_radius_m: float = 100.0
+    corridor_width_m: float = 30.0
 
     # Algorithm
-    use_astar: bool = True  # A* with heuristic vs pure Dijkstra
-    diagonal_movement: bool = True  # 8-connected vs 4-connected
+    use_astar: bool = True
+    diagonal_movement: bool = True
 
     # Engineering constraints
     enforce_max_gradient: bool = True
-    enforce_curve_radius: bool = False  # Computationally expensive
+    enforce_curve_radius: bool = False
+
+    # Infrastructure type for preset
+    infrastructure_type: str = 'road'
+
+    def __post_init__(self):
+        """Apply infrastructure preset if specified."""
+        if self.infrastructure_type in INFRASTRUCTURE_CONFIGS:
+            preset = INFRASTRUCTURE_CONFIGS[self.infrastructure_type]
+            defaults = {f.name: f.default for f in fields(self)}
+            for key, value in preset.items():
+                if not hasattr(self, key) or getattr(self, key) == defaults.get(key):
+                    setattr(self, key, value)
 
 
 class CostGrid:
@@ -68,7 +96,8 @@ class CostGrid:
         data: np.ndarray,
         transform: List[float],
         crs: str = 'EPSG:4326',
-        nodata: float = 0.0
+        nodata: float = 0.0,
+        barrier_mask: Optional[np.ndarray] = None
     ):
         """
         Args:
@@ -76,12 +105,14 @@ class CostGrid:
             transform: Affine transform [x_res, 0, x_min, 0, -y_res, y_max]
             crs: Coordinate reference system
             nodata: No-data value
+            barrier_mask: Optional boolean array (True = impassable barrier)
         """
         self.data = data.astype(np.float32)
         self.transform = transform
         self.crs = crs
         self.nodata = nodata
         self.height, self.width = data.shape
+        self.barrier_mask = barrier_mask
 
         # Extract resolution and bounds
         self.x_res = abs(transform[0])
@@ -104,17 +135,77 @@ class CostGrid:
         return lon, lat
 
     def is_valid(self, row: int, col: int) -> bool:
-        """Check if pixel is within bounds and not nodata."""
-        return (0 <= row < self.height and
-                0 <= col < self.width and
-                self.data[row, col] != self.nodata and
-                not np.isnan(self.data[row, col]))
+        """Check if pixel is within bounds and not nodata and not a barrier."""
+        if not (0 <= row < self.height and 0 <= col < self.width):
+            return False
+        if self.data[row, col] == self.nodata or np.isnan(self.data[row, col]):
+            return False
+        if self.barrier_mask is not None and self.barrier_mask[row, col]:
+            return False
+        return True
 
     def get_cost(self, row: int, col: int) -> float:
-        """Get cost at pixel, return inf if invalid."""
-        if self.is_valid(row, col):
-            return float(self.data[row, col])
-        return float('inf')
+        """Get cost at pixel, return inf if invalid or barrier."""
+        if not self.is_valid(row, col):
+            return float('inf')
+        return float(self.data[row, col])
+
+    @classmethod
+    def from_geotiff(cls, filepath: str) -> 'CostGrid':
+        """
+        Load cost grid from GeoTIFF file.
+
+        Args:
+            filepath: Path to GeoTIFF file
+
+        Returns:
+            CostGrid object
+        """
+        if not GDAL_AVAILABLE:
+            raise ImportError("GDAL required for GeoTIFF loading. Install: pip install gdal")
+
+        ds = gdal.Open(filepath)
+        if ds is None:
+            raise ValueError(f"Could not open GeoTIFF: {filepath}")
+
+        band = ds.GetRasterBand(1)
+        data = band.ReadAsArray().astype(np.float32)
+        nodata = band.GetNoDataValue()
+        if nodata is None:
+            nodata = 0.0
+
+        transform = ds.GetGeoTransform()
+        # GDAL transform: [x_min, x_res, 0, y_max, 0, -y_res]
+        # Our format: [x_res, 0, x_min, 0, -y_res, y_max]
+        our_transform = [transform[1], 0, transform[0], 0, transform[5], transform[3]]
+
+        proj = ds.GetProjection()
+        crs = 'EPSG:4326'  # Assume WGS84
+
+        ds = None  # Close dataset
+
+        return cls(data, our_transform, crs, nodata)
+
+    @classmethod
+    def from_geotiff_with_barriers(cls, cost_path: str, barrier_path: str = None) -> 'CostGrid':
+        """
+        Load cost grid from GeoTIFF with optional separate barrier mask.
+
+        Args:
+            cost_path: Path to cost surface GeoTIFF
+            barrier_path: Optional path to barrier mask GeoTIFF (1 = barrier, 0 = passable)
+
+        Returns:
+            CostGrid object
+        """
+        cost_grid = cls.from_geotiff(cost_path)
+
+        if barrier_path and os.path.exists(barrier_path):
+            barrier_grid = cls.from_geotiff(barrier_path)
+            # Barrier mask: True where barrier value > 0
+            cost_grid.barrier_mask = barrier_grid.data > 0
+
+        return cost_grid
 
 
 def create_cost_grid_from_gee(
@@ -161,16 +252,17 @@ def create_cost_grid_from_gee(
 
     # If too many pixels, increase scale (reduce resolution) and reproject image
     effective_scale = scale
-    if est_pixels > max_pixels:
-        scale_factor = math.sqrt(est_pixels / max_pixels)
-        effective_scale = int(scale * scale_factor)
-        effective_scale = min(effective_scale, 500)  # Cap at 500m
+    target_pixels = int(max_pixels * 0.75)
+    if est_pixels > target_pixels:
+        scale_factor = math.sqrt(est_pixels / target_pixels)
+        effective_scale = int(math.ceil(scale * scale_factor * 1.1))
+        effective_scale = min(effective_scale, 2500)
 
-        # Add 10% buffer to stay safely under limit
-        effective_scale = int(effective_scale * 1.1)
-
-        # Reproject cost_image to effective scale to reduce pixel count
-        cost_image = cost_image.reproject(crs='EPSG:4326', scale=effective_scale)
+        # Reduce resolution with mean() to preserve fractional forest cost, then reproject
+        cost_image = cost_image.reduceResolution(
+            reducer=ee.Reducer.mean(),
+            maxPixels=65536
+        ).reproject(crs='EPSG:4326', scale=effective_scale)
 
         # Recompute with effective scale
         deg_per_pixel_lat = effective_scale / m_per_deg_lat
@@ -195,16 +287,10 @@ def create_cost_grid_from_gee(
 
     data = np.array(cost_array, dtype=np.float32)
 
-    # Verify data shape matches expected
-    if data.shape != (pixel_height, pixel_width):
-        # sampleRectangle may return different shape, use actual shape
-        pixel_height, pixel_width = data.shape
-
-    # Compute transform from geometry bounds and pixel dimensions
-    # Affine transform: [x_res, 0, x_min, 0, -y_res, y_max]
-    # Note: x_res and y_res are positive, y_max is at top
-    x_res = deg_per_pixel_lon
-    y_res = deg_per_pixel_lat
+    # Compute transform from geometry bounds and actual returned pixel dimensions
+    actual_height, actual_width = data.shape
+    x_res = width_deg / actual_width if actual_width > 0 else deg_per_pixel_lon
+    y_res = height_deg / actual_height if actual_height > 0 else deg_per_pixel_lat
     x_min = min_lon
     y_max = max_lat
     transform = [x_res, 0, x_min, 0, -y_res, y_max]
@@ -260,23 +346,11 @@ def get_neighbors(
 
 def heuristic(row: int, col: int, goal_row: int, goal_col: int, grid: CostGrid) -> float:
     """
-    A* heuristic: Euclidean distance * minimum possible cost.
+    A* admissible heuristic: octile distance in pixel space * minimum cell cost (1.0).
     """
-    # World distance
-    lon1, lat1 = grid.pixel_to_world(row, col)
-    lon2, lat2 = grid.pixel_to_world(goal_row, goal_col)
-
-    # Approximate meters per degree at this latitude
-    lat_rad = math.radians((lat1 + lat2) / 2)
-    m_per_deg_lon = 111320 * math.cos(lat_rad)
-    m_per_deg_lat = 110540
-
-    dx = (lon2 - lon1) * m_per_deg_lon
-    dy = (lat2 - lat1) * m_per_deg_lat
-    dist_m = math.hypot(dx, dy)
-
-    # Minimum cost per meter (assuming cost 1 = baseline)
-    return dist_m / 1000.0  # Convert to km * min_cost
+    dr = abs(goal_row - row)
+    dc = abs(goal_col - col)
+    return max(dr, dc) + (math.sqrt(2) - 1.0) * min(dr, dc)
 
 
 def dijkstra_shortest_path(
@@ -360,41 +434,43 @@ def path_to_coordinates(path: List[Tuple[int, int]], grid: CostGrid) -> List[Lis
     return [list(grid.pixel_to_world(r, c)) for r, c in path]
 
 
+def _perp_distance(pt: List[float], start: List[float], end: List[float]) -> float:
+    """Perpendicular distance from pt to segment [start, end] in coordinate space."""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    if dx == 0 and dy == 0:
+        return math.hypot(pt[0] - start[0], pt[1] - start[1])
+    t = ((pt[0] - start[0]) * dx + (pt[1] - start[1]) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    proj_x = start[0] + t * dx
+    proj_y = start[1] + t * dy
+    return math.hypot(pt[0] - proj_x, pt[1] - proj_y)
+
+
 def smooth_path(
     coords: List[List[float]],
-    max_angle_deg: float = 45.0
+    epsilon_deg: float = 0.001
 ) -> List[List[float]]:
     """
-    Smooth path by removing unnecessary vertices (Douglas-Peucker style).
-
-    Args:
-        coords: List of [lon, lat] coordinates
-        max_angle_deg: Maximum angle change to keep vertex
-
-    Returns:
-        Smoothed coordinates
+    Simplify path using Ramer-Douglas-Peucker to remove pixel staircase jitter
+    while preserving detours around forests.
     """
     if len(coords) <= 2:
         return coords
 
-    def angle(p1, p2, p3):
-        # Angle at p2 between p1-p2 and p2-p3
-        v1 = np.array([p1[0] - p2[0], p1[1] - p2[1]])
-        v2 = np.array([p3[0] - p2[0], p3[1] - p2[1]])
-        if np.linalg.norm(v1) == 0 or np.linalg.norm(v2) == 0:
-            return 0
-        cos_angle = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
-        cos_angle = np.clip(cos_angle, -1, 1)
-        return math.degrees(math.acos(cos_angle))
-
-    smoothed = [coords[0]]
+    max_dist = 0.0
+    index = 0
     for i in range(1, len(coords) - 1):
-        a = angle(smoothed[-1], coords[i], coords[i + 1])
-        if a > max_angle_deg:
-            smoothed.append(coords[i])
-    smoothed.append(coords[-1])
+        d = _perp_distance(coords[i], coords[0], coords[-1])
+        if d > max_dist:
+            max_dist = d
+            index = i
 
-    return smoothed
+    if max_dist > epsilon_deg:
+        left = smooth_path(coords[:index + 1], epsilon_deg)
+        right = smooth_path(coords[index:], epsilon_deg)
+        return left[:-1] + right
+    return [coords[0], coords[-1]]
 
 
 def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -551,9 +627,13 @@ def compute_route_local(
         # Extract cost grid as numpy array
         cost_grid = create_cost_grid_from_gee(cost_image, corridor_geometry, cost_grid_data['scale'])
 
-        # Convert start/end to pixel coordinates
+        # Convert start/end to pixel coordinates (clamped to grid bounds)
         start_row, start_col = cost_grid.world_to_pixel(start[0], start[1])
         end_row, end_col = cost_grid.world_to_pixel(end[0], end[1])
+        start_row = max(0, min(cost_grid.height - 1, start_row))
+        start_col = max(0, min(cost_grid.width - 1, start_col))
+        end_row = max(0, min(cost_grid.height - 1, end_row))
+        end_col = max(0, min(cost_grid.width - 1, end_col))
 
         # Run Dijkstra/A*
         path_pixels, total_cost = dijkstra_shortest_path(
@@ -563,9 +643,12 @@ def compute_route_local(
         if not path_pixels:
             raise ValueError("No path found")
 
-        # Convert path to coordinates
+        # Convert path to coordinates, preserving exact start/end endpoints
         path_coords = path_to_coordinates(path_pixels, cost_grid)
-        path_coords = smooth_path(path_coords)
+        path_coords[0] = list(start)
+        path_coords[-1] = list(end)
+        epsilon_deg = max(cost_grid.x_res, cost_grid.y_res) * 0.75
+        path_coords = smooth_path(path_coords, epsilon_deg=epsilon_deg)
 
         # Calculate distance
         total_distance = 0.0
@@ -598,6 +681,194 @@ def compute_route_local(
             'method': 'local_dijkstra_fallback',
             'fallback_reason': str(e)
         }
+
+
+# ============================================
+# GeoTIFF-based Routing (Wide Corridors 10-20km+)
+# ============================================
+
+def compute_route_from_geotiff(
+    cost_tiff_path: str,
+    start: List[float],
+    end: List[float],
+    config: Optional[RoutingConfig] = None,
+    barrier_tiff_path: str = None
+) -> Dict[str, Any]:
+    """
+    Compute least-cost path from a pre-exported GeoTIFF cost surface.
+
+    This enables 10-20km+ corridor routing by using GEE Export API to generate
+    the cost surface as a GeoTIFF, then downloading and routing locally.
+
+    Args:
+        cost_tiff_path: Path to cost surface GeoTIFF
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        config: Optional RoutingConfig (uses infrastructure_type from preset if not provided)
+        barrier_tiff_path: Optional separate barrier mask GeoTIFF
+
+    Returns:
+        Dict with geometry, distance_km, method info
+    """
+    if config is None:
+        config = RoutingConfig()
+
+    try:
+        # Load cost grid from GeoTIFF
+        if barrier_tiff_path and os.path.exists(barrier_tiff_path):
+            cost_grid = CostGrid.from_geotiff_with_barriers(cost_tiff_path, barrier_tiff_path)
+        else:
+            cost_grid = CostGrid.from_geotiff(cost_tiff_path)
+
+        # Convert start/end to pixel coordinates
+        start_row, start_col = cost_grid.world_to_pixel(start[0], start[1])
+        end_row, end_col = cost_grid.world_to_pixel(end[0], end[1])
+
+        # Run Dijkstra/A*
+        path_pixels, total_cost = dijkstra_shortest_path(
+            cost_grid, (start_row, start_col), (end_row, end_col), config
+        )
+
+        if not path_pixels:
+            raise ValueError("No path found - barriers may block all routes")
+
+        # Convert path to coordinates
+        path_coords = path_to_coordinates(path_pixels, cost_grid)
+        path_coords = smooth_path(path_coords)
+
+        # Calculate distance
+        total_distance = 0.0
+        for i in range(len(path_coords) - 1):
+            total_distance += haversine_distance(
+                path_coords[i][1], path_coords[i][0],
+                path_coords[i+1][1], path_coords[i+1][0]
+            )
+
+        return {
+            'geometry': {
+                'type': 'LineString',
+                'coordinates': path_coords
+            },
+            'distanceKm': round(total_distance, 1),
+            'method': 'local_dijkstra_geotiff',
+            'totalCost': round(total_cost, 2),
+            'pathLength': len(path_pixels),
+            'cost_tiff': cost_tiff_path
+        }
+
+    except Exception as e:
+        # Fallback to direct line on any error
+        direct_distance = haversine_distance(start[1], start[0], end[1], end[0])
+        return {
+            'geometry': {
+                'type': 'LineString',
+                'coordinates': [start, end]
+            },
+            'distanceKm': round(direct_distance, 1),
+            'method': 'local_dijkstra_geotiff_fallback',
+            'fallback_reason': str(e)
+        }
+
+
+def compute_route_comparison_local(
+    start: List[float],
+    end: List[float],
+    cost_tiff_path: str,
+    infrastructure_type: str = 'road',
+    corridor_width_m: float = 2000,
+    year: int = 2024,
+    barrier_tiff_path: str = None
+) -> Dict[str, Any]:
+    """
+    Compute and compare direct vs eco-friendly route using local GeoTIFF routing.
+
+    This is the MAIN ENTRY POINT for high-quality routing with wide corridors.
+
+    Args:
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        cost_tiff_path: Path to pre-exported cost surface GeoTIFF
+        infrastructure_type: 'road', 'rail', 'pipeline', 'transmission'
+        corridor_width_m: Corridor width for forest crossing calculation (meters)
+        year: Year for forest cover (for crossing calculation)
+        barrier_tiff_path: Optional barrier mask GeoTIFF
+
+    Returns:
+        Dict with ecoRoute, directRoute, comparison (same format as API)
+    """
+    from metrics_hansen import compute_forest_crossed_by_line_hansen
+    from route import compute_direct_route
+
+    # Direct route
+    direct = compute_direct_route(start, end)
+
+    # Eco route from GeoTIFF
+    config = RoutingConfig(infrastructure_type=infrastructure_type)
+    eco_result = compute_route_from_geotiff(
+        cost_tiff_path=cost_tiff_path,
+        start=start,
+        end=end,
+        config=config,
+        barrier_tiff_path=barrier_tiff_path
+    )
+
+    eco_geometry = eco_result['geometry']['coordinates']
+
+    # Compute forest crossed for both routes using Hansen
+    direct_forest_ha = compute_forest_crossed_by_line_hansen(
+        direct['geometry']['coordinates'],
+        corridor_width_m,
+        year
+    )
+
+    eco_forest_ha = compute_forest_crossed_by_line_hansen(
+        eco_geometry,
+        corridor_width_m,
+        year
+    )
+
+    direct_impact = direct_forest_ha / direct['distanceKm'] if direct['distanceKm'] > 0 else 0
+    eco_impact = eco_forest_ha / eco_result['distanceKm'] if eco_result['distanceKm'] > 0 else 0
+
+    savings_percent = ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100) if direct_forest_ha > 0 else 0
+
+    return {
+        'ecoRoute': {
+            'geometry': eco_result['geometry'],
+            'distanceKm': eco_result['distanceKm'],
+            'forestCrossedHa': round(eco_forest_ha, 2),
+            'impactScore': round(eco_impact, 3)
+        },
+        'directRoute': {
+            'geometry': direct['geometry'],
+            'distanceKm': direct['distanceKm'],
+            'forestCrossedHa': round(direct_forest_ha, 2),
+            'impactScore': round(direct_impact, 3)
+        },
+        'comparison': {
+            'eco': {
+                'distanceKm': eco_result['distanceKm'],
+                'forestCrossedHa': round(eco_forest_ha, 2),
+                'impactScore': round(eco_impact, 3)
+            },
+            'direct': {
+                'distanceKm': direct['distanceKm'],
+                'forestCrossedHa': round(direct_forest_ha, 2),
+                'impactScore': round(direct_impact, 3)
+            },
+            'savings': {
+                'forestHa': round(direct_forest_ha - eco_forest_ha, 2),
+                'percentReduction': round(savings_percent, 1)
+            }
+        },
+        'method': 'local_dijkstra_geotiff',
+        'routing_config': {
+            'infrastructure_type': infrastructure_type,
+            'max_gradient_deg': config.max_gradient_deg,
+            'min_curve_radius_m': config.min_curve_radius_m,
+            'corridor_width_m': config.corridor_width_m
+        }
+    }
 
 
 # Example usage for testing

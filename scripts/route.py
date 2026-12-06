@@ -49,17 +49,8 @@ def create_detour_route(
     """
     Create a simple eco-friendly route by detouring around high-cost areas.
 
-    MVP Implementation: Check forest cover at midpoint, create perpendicular offset if forested.
-
-    Args:
-        start: [lon, lat] of start point
-        end: [lon, lat] of end point
-        cost_surface: ee.Image with cost values
-        num_samples: Number of points to sample along direct line (unused in MVP)
-        max_detour_factor: Maximum detour as fraction of direct distance
-
-    Returns:
-        Dict with geometry, distance_km
+    Evaluates the direct route and candidate detours on both sides, selecting
+    the path with the lowest integrated ecological cost (never worse than direct).
     """
     start_pt = ee.Geometry.Point(start)
     end_pt = ee.Geometry.Point(end)
@@ -67,46 +58,52 @@ def create_detour_route(
     direct_line = ee.Geometry.LineString([start, end])
     direct_distance_km = start_pt.distance(end_pt).divide(1000).getInfo()
 
-    # Check cost at midpoint
-    mid_coords = direct_line.centroid().coordinates().getInfo()
-    mid_lon, mid_lat = mid_coords[0], mid_coords[1]
+    def _evaluate_line(coords: List[List[float]]) -> float:
+        geom = ee.Geometry.LineString(coords)
+        mean_dict = cost_surface.reduceRegion(
+            reducer=ee.Reducer.mean(),
+            geometry=geom.buffer(1000),
+            scale=250,
+            maxPixels=1e6,
+            bestEffort=True
+        ).getInfo()
+        mean_cost = next((v for v in mean_dict.values() if v is not None), 1.0)
+        length_km = geom.length().divide(1000).getInfo()
+        return mean_cost * length_km
 
-    mid_pt = ee.Geometry.Point([mid_lon, mid_lat])
-    mid_cost = cost_surface.reduceRegion(
-        reducer=ee.Reducer.mean(),
-        geometry=mid_pt.buffer(5000),  # 5km buffer around midpoint
-        scale=100,
-        maxPixels=1e6,
-        bestEffort=True
-    ).getInfo()
+    best_coords = [start, end]
+    best_score = _evaluate_line(best_coords)
 
-    cost_val = mid_cost.get('cost', 1)
+    # Check if direct route already has negligible forest cost
+    direct_mean = best_score / direct_distance_km if direct_distance_km > 0 else 1.0
+    if direct_mean <= 1.05:
+        return {
+            'geometry': direct_line.getInfo(),
+            'distanceKm': round(direct_distance_km, 1)
+        }
 
-    # Perpendicular offset
+    # Evaluate candidate detours on both perpendicular sides
     dx = end[0] - start[0]
     dy = end[1] - start[1]
     length = (dx**2 + dy**2)**0.5
-
     if length > 0:
         perp_x = -dy / length
         perp_y = dx / length
-    else:
-        perp_x = perp_y = 0
+        mid_lon = (start[0] + end[0]) / 2
+        mid_lat = (start[1] + end[1]) / 2
 
-    # Offset proportional to cost (higher cost = larger detour)
-    # cost ranges from 1 (non-forest) to 10 (forest)
-    # Max detour: max_detour_factor degrees (~55km at equator per 0.5 deg)
-    max_offset_deg = max_detour_factor
-    offset_factor = 1.0 + ((cost_val - 1) / 9.0) * max_detour_factor * 2
-    offset_dist = max_offset_deg * offset_factor
+        for sign in (1.0, -1.0):
+            for frac in (0.15, max_detour_factor):
+                offset_dist = length * frac * sign
+                ctrl = [mid_lon + perp_x * offset_dist, mid_lat + perp_y * offset_dist]
+                candidate = [start, ctrl, end]
+                score = _evaluate_line(candidate)
+                if score < best_score:
+                    best_score = score
+                    best_coords = candidate
 
-    control_lon = mid_lon + perp_x * offset_dist
-    control_lat = mid_lat + perp_y * offset_dist
-
-    eco_coords = [start, [control_lon, control_lat], end]
-
-    eco_line = ee.Geometry.LineString(eco_coords)
-    eco_distance_km = direct_distance_km * (1 + 0.1 * offset_factor)
+    eco_line = ee.Geometry.LineString(best_coords)
+    eco_distance_km = eco_line.length().divide(1000).getInfo()
 
     return {
         'geometry': eco_line.getInfo(),

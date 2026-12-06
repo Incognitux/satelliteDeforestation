@@ -425,12 +425,9 @@ def export_cost_grid_for_routing(
     routing_scale: int = 100  # Use 100m for routing to reduce pixels
 ) -> Dict[str, Any]:
     """
-    Export cost grid as numpy array for local Dijkstra routing.
+    Export cost grid as numpy array for local Dijkstra routing (sampleRectangle method).
 
-    This is the KEY FIX for true least-cost path:
-    1. Export cost grid from GEE to local
-    2. Run Dijkstra/A* locally with networkx
-    3. Return actual least-cost path
+    This works for small buffers (< 2km). For wider corridors, use export_cost_grid_geotiff_async.
 
     Args:
         start: [lon, lat] start point
@@ -456,10 +453,11 @@ def export_cost_grid_for_routing(
     # Higher multiplier to strongly penalize forest crossing
     forest = get_forest_mask_year(year, region, tree_cover_threshold)
 
-    # Reduce resolution for routing to stay under pixel limit
+    # Reduce resolution for routing to stay under pixel limit.
+    # Use mean() so fractional forest cover is preserved (not mode(), which drops fragmented forest).
     forest = forest.reduceResolution(
-        reducer=ee.Reducer.mode(),
-        maxPixels=1024
+        reducer=ee.Reducer.mean(),
+        maxPixels=65536
     ).reproject(crs='EPSG:4326', scale=routing_scale)
 
     forest_cost = forest.multiply(99).add(1).rename('forest_cost')  # 1 to 100
@@ -497,3 +495,283 @@ def export_cost_grid_for_routing(
         'infrastructure_type': infrastructure_type,
         'buffer_km': buffer_km
     }
+
+
+# ============================================
+# Async GeoTIFF Export for Wide Corridors (10-20km+)
+# ============================================
+
+def create_composite_cost_surface_for_export(
+    start: List[float],
+    end: List[float],
+    buffer_km: float = 20,
+    year: int = 2024,
+    tree_cover_threshold: int = DEFAULT_TREE_COVER_THRESHOLD,
+    infrastructure_type: str = "road",
+    region: Optional[ee.Geometry] = None,
+    routing_scale: int = 100,
+    include_protected: bool = True,
+    include_corridors: bool = True,
+    include_rivers: bool = False,
+    include_slope: bool = True
+) -> ee.Image:
+    """
+    Create a full composite cost surface for GeoTIFF export.
+
+    This combines all cost factors into a single image ready for export.
+    Uses cost_surface.py functions for consistency.
+
+    Args:
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        buffer_km: Buffer around line (km) - can be 10-20km for wide search
+        year: Year for forest cover
+        tree_cover_threshold: Forest definition threshold
+        infrastructure_type: "road", "rail", "pipeline", "transmission"
+        region: Optional GEE region
+        routing_scale: Resolution in meters (100m recommended for export)
+        include_protected: Include WDPA protected areas
+        include_corridors: Include wildlife corridors
+        include_rivers: Include river crossing cost
+        include_slope: Include terrain slope
+
+    Returns:
+        ee.Image with single band 'cost' ready for export
+    """
+    from cost_surface import (
+        create_composite_cost_surface,
+        create_protected_areas_mask,
+        create_wildlife_corridors_mask
+    )
+
+    if region is None:
+        region = get_india_geometry()
+
+    # Create corridor geometry
+    line = ee.Geometry.LineString([start, end])
+    corridor = line.buffer(buffer_km * 1000).bounds()
+
+    # Create composite cost surface
+    cost_surface = create_composite_cost_surface(
+        year=year,
+        region=region,
+        infrastructure_type=infrastructure_type,
+        include_corridors=include_corridors,
+        include_rivers=include_rivers
+    )
+
+    # Clip to corridor
+    cost_surface = cost_surface.clip(corridor)
+
+    # Apply protected areas as HARD BARRIER (set cost to very high value)
+    if include_protected:
+        pa_mask = create_protected_areas_mask(region).clip(corridor)
+        # Where protected, set cost to 10000 (effectively impassable)
+        cost_surface = cost_surface.where(pa_mask, 10000).rename('cost')
+
+    # Apply wildlife corridors as HIGH COST (not absolute barrier)
+    if include_corridors:
+        corridor_mask = create_wildlife_corridors_mask(region).clip(corridor)
+        # Where corridor, multiply cost by 10
+        cost_surface = cost_surface.where(corridor_mask, cost_surface.multiply(10)).rename('cost')
+
+    # Ensure minimum cost of 1
+    cost_surface = cost_surface.max(1).rename('cost')
+
+    # Reproject to target scale for export
+    cost_surface = cost_surface.reproject(crs='EPSG:4326', scale=routing_scale)
+
+    return cost_surface.toFloat()
+
+
+def export_cost_grid_geotiff_async(
+    start: List[float],
+    end: List[float],
+    buffer_km: float = 20,
+    year: int = 2024,
+    tree_cover_threshold: int = DEFAULT_TREE_COVER_THRESHOLD,
+    infrastructure_type: str = "road",
+    region: Optional[ee.Geometry] = None,
+    routing_scale: int = 100,
+    include_protected: bool = True,
+    include_corridors: bool = True,
+    include_rivers: bool = False,
+    include_slope: bool = True,
+    description: str = None,
+    folder: str = 'ForestWatch_Routing'
+) -> Dict[str, Any]:
+    """
+    Export cost grid as GeoTIFF to Google Drive via GEE Export API (async).
+
+    This is the KEY ENHANCEMENT for true least-cost path:
+    - Supports 10-20km+ buffers (no 262k pixel limit)
+    - Exports full composite cost surface (forest, protected, corridors, slope, rivers)
+    - Returns task ID for polling; GeoTIFF downloaded from Drive when complete
+
+    Args:
+        start: [lon, lat] start point
+        end: [lon, lat] end point
+        buffer_km: Buffer around line (km) - 10-20km for wide search
+        year: Year for forest cover
+        tree_cover_threshold: Forest definition threshold
+        infrastructure_type: "road", "rail", "pipeline", "transmission"
+        region: Optional GEE region
+        routing_scale: Resolution in meters (100m recommended)
+        include_protected: Include WDPA protected areas as barriers
+        include_corridors: Include wildlife corridors as high cost
+        include_rivers: Include river crossing cost
+        include_slope: Include terrain slope
+        description: Export task description
+        folder: Google Drive folder name
+
+    Returns:
+        Dict with task_id, status, and metadata for polling
+    """
+    if region is None:
+        region = get_india_geometry()
+
+    if description is None:
+        description = f'cost_grid_{start[0]:.2f}_{start[1]:.2f}_to_{end[0]:.2f}_{end[1]:.2f}'
+
+    # Create corridor geometry
+    line = ee.Geometry.LineString([start, end])
+    corridor = line.buffer(buffer_km * 1000).bounds()
+
+    # Create composite cost surface
+    cost_image = create_composite_cost_surface_for_export(
+        start=start,
+        end=end,
+        buffer_km=buffer_km,
+        year=year,
+        tree_cover_threshold=tree_cover_threshold,
+        infrastructure_type=infrastructure_type,
+        region=region,
+        routing_scale=routing_scale,
+        include_protected=include_protected,
+        include_corridors=include_corridors,
+        include_rivers=include_rivers,
+        include_slope=include_slope
+    )
+
+    # Configure export to Google Drive
+    task = ee.batch.Export.image.toDrive(
+        image=cost_image,
+        description=description,
+        folder=folder,
+        fileNamePrefix=description,
+        region=corridor,
+        scale=routing_scale,
+        crs='EPSG:4326',
+        maxPixels=1e9,
+        fileFormat='GeoTIFF',
+        formatOptions={
+            'cloudOptimized': True,
+            'noData': 0
+        }
+    )
+
+    task.start()
+
+    return {
+        'task_id': task.id,
+        'task_name': description,
+        'status': 'RUNNING',
+        'buffer_km': buffer_km,
+        'routing_scale': routing_scale,
+        'infrastructure_type': infrastructure_type,
+        'start': start,
+        'end': end,
+        'corridor_bounds': corridor.bounds().getInfo(),
+        'folder': folder,
+        'message': f'Export started. Check Google Drive folder "{folder}" for {description}.tif. Poll status with check_export_task().'
+    }
+
+
+def check_export_task(task_id: str) -> Dict[str, Any]:
+    """
+    Check status of a GEE export task.
+
+    Args:
+        task_id: Task ID from export_cost_grid_geotiff_async
+
+    Returns:
+        Dict with status, state, and error_message if failed
+    """
+    try:
+        task = ee.batch.Task(task_id)
+        status = task.status()
+        state = status.get('state', 'UNKNOWN')
+        error_message = status.get('error_message', None)
+
+        result = {
+            'task_id': task_id,
+            'state': state,
+            'status': 'completed' if state == 'COMPLETED' else
+                     'failed' if state == 'FAILED' else
+                     'running' if state in ['RUNNING', 'READY'] else 'unknown'
+        }
+
+        if error_message:
+            result['error_message'] = error_message
+
+        return result
+    except Exception as e:
+        return {
+            'task_id': task_id,
+            'state': 'ERROR',
+            'status': 'error',
+            'error_message': str(e)
+        }
+
+
+def list_export_tasks(states: List[str] = None) -> List[Dict[str, Any]]:
+    """
+    List all GEE export tasks.
+
+    Args:
+        states: Filter by task states (e.g., ['RUNNING', 'COMPLETED', 'FAILED'])
+
+    Returns:
+        List of task info dicts
+    """
+    if states is None:
+        states = ['RUNNING', 'READY', 'COMPLETED', 'FAILED']
+
+    tasks = ee.batch.Task.list()
+    results = []
+
+    for task in tasks:
+        status = task.status()
+        state = status.get('state', 'UNKNOWN')
+        if state in states:
+            results.append({
+                'task_id': task.id,
+                'description': status.get('description', ''),
+                'state': state,
+                'creation_time': status.get('creation_timestamp_ms', 0),
+                'start_time': status.get('start_timestamp_ms', 0),
+                'update_time': status.get('update_timestamp_ms', 0),
+                'error_message': status.get('error_message', None)
+            })
+
+    return results
+
+
+def download_geotiff_from_drive(task_id: str, local_path: str) -> bool:
+    """
+    Download exported GeoTIFF from Google Drive to local path.
+
+    Note: This requires Google Drive API credentials. For MVP, manually download
+    from Drive and place in data/routing_exports/.
+
+    Args:
+        task_id: Task ID from export
+        local_path: Local file path to save
+
+    Returns:
+        True if successful, False otherwise
+    """
+    # This would require Google Drive API integration
+    # For now, return False with instruction
+    print(f"Manual download required: Go to Google Drive -> ForestWatch_Routing -> find {task_id}.tif -> save to {local_path}")
+    return False

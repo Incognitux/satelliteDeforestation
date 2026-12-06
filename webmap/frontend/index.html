@@ -43,7 +43,7 @@
   </aside>
 
   <!-- Right Pane: Route Tool -->
-  <aside id="route-tool" class="pane right" role="complementary" aria-label="Route tool">
+  <aside id="route-tool" class="pane right hidden" role="complementary" aria-label="Route tool">
     <div class="pane-header">
       <h2>Route</h2>
       <button id="close-route" class="pane-close" aria-label="Close route pane">
@@ -74,10 +74,69 @@
             <select id="infrastructure-type">
               <option value="road">Road</option>
               <option value="rail">Railway</option>
+              <option value="pipeline">Pipeline</option>
+              <option value="transmission">Transmission Line</option>
             </select>
             <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
           </div>
         </div>
+
+        <!-- Advanced Routing Options -->
+        <details class="advanced-options" id="advanced-routing-options">
+          <summary>Advanced Routing Options</summary>
+          <div class="advanced-options-grid">
+            <div class="input-group">
+              <label for="routing-mode">Routing Mode</label>
+              <div class="select-wrapper">
+                <select id="routing-mode">
+                  <option value="local">Local Dijkstra (2km buffer, fast)</option>
+                  <option value="gee_detour">GEE Detour (MVP, instant)</option>
+                  <option value="geotiff">GeoTIFF Export (20km buffer, best quality)</option>
+                </select>
+                <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+            </div>
+            <div class="input-group">
+              <label for="routing-buffer">Search Corridor (km)</label>
+              <div class="input-with-icon">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="number" id="routing-buffer" min="2" max="50" step="1" value="20" aria-describedby="buffer-hint">
+              </div>
+              <span id="buffer-hint" class="input-hint">Wider = better alternatives (GeoTIFF mode only)</span>
+            </div>
+            <div class="input-group">
+              <label for="routing-resolution">Resolution (m)</label>
+              <div class="select-wrapper">
+                <select id="routing-resolution">
+                  <option value="30">30m (high detail, large files)</option>
+                  <option value="100" selected>100m (recommended balance)</option>
+                  <option value="200">200m (faster, less detail)</option>
+                </select>
+                <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+            </div>
+            <div class="checkbox-group">
+              <label class="checkbox-label">
+                <input type="checkbox" id="include-protected" checked>
+                <span>Avoid Protected Areas (WDPA)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="include-corridors" checked>
+                <span>Avoid Wildlife Corridors</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="include-rivers">
+                <span>Penalize River Crossings</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="include-slope" checked>
+                <span>Include Terrain Slope</span>
+              </label>
+            </div>
+          </div>
+          <div id="geotiff-status" class="geotiff-status hidden"></div>
+        </details>
+
         <div class="form-actions">
           <button type="button" id="clear-route" class="btn btn-secondary" disabled>Clear</button>
           <button type="submit" id="generate-route" class="btn btn-primary" disabled>Generate Route</button>
@@ -88,7 +147,7 @@
   </aside>
 
   <!-- Right Pane: Layer Control -->
-  <aside id="layer-tool" class="pane right" role="complementary" aria-label="Layer control">
+  <aside id="layer-tool" class="pane right hidden" role="complementary" aria-label="Layer control">
     <div class="pane-header">
       <h2>Layers</h2>
       <button id="close-layers" class="pane-close" aria-label="Close layers pane">
