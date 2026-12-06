@@ -7,8 +7,8 @@
 // Configuration
 // ============================================
 const CONFIG = {
-  // India bounds: [south, west, north, east]
-  indiaBounds: [[6.0, 68.0], [38.0, 98.0]],
+  // India bounds: [south, west, north, east] - expanded for more forgiving panning
+  indiaBounds: [[0.0, 60.0], [42.0, 102.0]],
   // India center
   indiaCenter: [22.0, 83.0],
   // Zoom levels
@@ -62,8 +62,8 @@ function initMap() {
     minZoom: CONFIG.minZoom,
     maxZoom: CONFIG.maxZoom,
     maxBounds: CONFIG.indiaBounds,
-    maxBoundsViscosity: 1.0,
-    zoomControl: true,
+    maxBoundsViscosity: 0.3,
+    zoomControl: false,
     attributionControl: true
   });
 
@@ -95,9 +95,6 @@ function initMap() {
   state.layers.forestCover = forestCoverLayer;
   state.layers.forestLoss = forestLossLayer;
 
-  // Add legend
-  addLegend(map);
-
   // Event listeners
   map.on('click', onMapClick);
   map.on('zoomend', onZoomChange);
@@ -113,31 +110,10 @@ function initMap() {
 }
 
 // ============================================
-// Legend
+// Legend (now in header dropdown)
 // ============================================
-let legendControl = null;
-
-function addLegend(map) {
-  const legend = L.control({ position: 'bottomleft' });
-
-  legend.onAdd = function() {
-    const div = L.DomUtil.create('div', 'legend');
-    div.innerHTML = `
-      <div class="legend-title">Forest Cover</div>
-      <div class="legend-items-row">
-        <div class="legend-item"><span class="legend-color" style="background: #C1CEB1;"></span>Dense</div>
-        <div class="legend-item"><span class="legend-color" style="background: #D4DDC7;"></span>Moderate</div>
-        <div class="legend-item"><span class="legend-color" style="background: #E4EBDA;"></span>Sparse</div>
-        <div class="legend-item"><span class="legend-color" style="background: #F9F8F4;"></span>Non-Forest</div>
-      </div>
-    `;
-    return div;
-  };
-
-  legend.addTo(map);
-  legendControl = legend;
-  return legend;
-}
+// Legend is rendered in header dropdown via populateLegendDropdown()
+// Leaflet legend control is no longer used
 
 // ============================================
 // State Boundaries (GAUL Level 1)
@@ -811,6 +787,13 @@ function initRouteTool() {
     state.ui.routeToolOpen = !state.ui.routeToolOpen;
     routeTool.classList.toggle('hidden', !state.ui.routeToolOpen);
     toggleBtn.setAttribute('aria-expanded', state.ui.routeToolOpen);
+
+    // Close layer tool if opening route tool
+    if (state.ui.routeToolOpen && state.ui.layerToolOpen) {
+      state.ui.layerToolOpen = false;
+      document.getElementById('layer-tool').classList.add('hidden');
+      document.getElementById('toggle-layers').setAttribute('aria-expanded', 'false');
+    }
   });
 
   closeBtn.addEventListener('click', () => {
@@ -1264,27 +1247,24 @@ function initLayerTool() {
   const toggleBtn = document.getElementById('toggle-layers');
   const layerTool = document.getElementById('layer-tool');
   const closeBtn = document.getElementById('close-layers');
-  const legendBtn = document.getElementById('toggle-legend');
 
   toggleBtn.addEventListener('click', () => {
     state.ui.layerToolOpen = !state.ui.layerToolOpen;
     layerTool.classList.toggle('hidden', !state.ui.layerToolOpen);
     toggleBtn.setAttribute('aria-expanded', state.ui.layerToolOpen);
+
+    // Close route tool if opening layer tool
+    if (state.ui.layerToolOpen && state.ui.routeToolOpen) {
+      state.ui.routeToolOpen = false;
+      document.getElementById('route-tool').classList.add('hidden');
+      document.getElementById('toggle-route').setAttribute('aria-expanded', 'false');
+    }
   });
 
   closeBtn.addEventListener('click', () => {
     state.ui.layerToolOpen = false;
     layerTool.classList.add('hidden');
     toggleBtn.setAttribute('aria-expanded', 'false');
-  });
-
-  // Legend toggle
-  legendBtn.addEventListener('click', () => {
-    const legend = document.querySelector('.leaflet-control-container .legend');
-    if (legend) {
-      const isHidden = legend.classList.toggle('hidden');
-      legendBtn.setAttribute('aria-pressed', !isHidden);
-    }
   });
 
   // Base layer toggle
@@ -1475,6 +1455,33 @@ function initUI() {
     }
   });
 
+  // Custom zoom controls
+  document.getElementById('zoom-in').addEventListener('click', () => {
+    state.map.zoomIn();
+  });
+  document.getElementById('zoom-out').addEventListener('click', () => {
+    state.map.zoomOut();
+  });
+
+  // Legend dropdown toggle
+  const legendToggle = document.getElementById('toggle-legend');
+  const legendDropdown = document.getElementById('legend-dropdown');
+  legendToggle.addEventListener('click', () => {
+    const isHidden = legendDropdown.classList.toggle('hidden');
+    legendToggle.setAttribute('aria-pressed', !isHidden);
+  });
+
+  // Close legend dropdown on click outside
+  document.addEventListener('click', (e) => {
+    if (!legendToggle.contains(e.target) && !legendDropdown.contains(e.target)) {
+      legendDropdown.classList.add('hidden');
+      legendToggle.setAttribute('aria-pressed', 'false');
+    }
+  });
+
+  // Populate legend dropdown
+  populateLegendDropdown();
+
   // Route tool
   initRouteTool();
 
@@ -1493,6 +1500,21 @@ function initUI() {
       }
     }
   });
+}
+
+function populateLegendDropdown() {
+  const container = document.querySelector('.legend-dropdown-inner');
+  if (!container) return;
+
+  container.innerHTML = `
+    <div class="legend-title">Forest Cover</div>
+    <div class="legend-items-row">
+      <div class="legend-item"><span class="legend-color" style="background: #C1CEB1;"></span>Dense</div>
+      <div class="legend-item"><span class="legend-color" style="background: #D4DDC7;"></span>Moderate</div>
+      <div class="legend-item"><span class="legend-color" style="background: #E4EBDA;"></span>Sparse</div>
+      <div class="legend-item"><span class="legend-color" style="background: #F9F8F4;"></span>Non-Forest</div>
+    </div>
+  `;
 }
 
 function onZoomChange() {

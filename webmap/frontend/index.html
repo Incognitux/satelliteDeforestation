@@ -18,6 +18,23 @@
         <span class="brand-text">ForestWatch</span>
       </div>
       <span class="header-context">India Forest Cover</span>
+      <div class="header-actions">
+        <div class="header-zoom" role="group" aria-label="Zoom controls">
+          <button id="zoom-in" class="header-btn" aria-label="Zoom in" title="Zoom in">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          </button>
+          <button id="zoom-out" class="header-btn" aria-label="Zoom out" title="Zoom out">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          </button>
+        </div>
+        <button id="toggle-legend" class="header-btn" aria-label="Toggle legend" aria-pressed="true" title="Toggle Legend">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+        </button>
+      </div>
+    </div>
+    <!-- Legend dropdown -->
+    <div id="legend-dropdown" class="legend-dropdown hidden" role="region" aria-label="Map legend">
+      <div class="legend-dropdown-inner"></div>
     </div>
   </header>
 
@@ -214,9 +231,6 @@
     </button>
     <button id="toggle-layers" class="tool-btn" aria-label="Open layer control" aria-expanded="false" title="Layer Control">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-    </button>
-    <button id="toggle-legend" class="tool-btn" aria-label="Toggle legend" aria-pressed="true" title="Toggle Legend">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
     </button>
   </div>
 

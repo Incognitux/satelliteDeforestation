@@ -176,6 +176,92 @@ html, body {
   border-radius: var(--radius-sm);
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--transition), color var(--transition), box-shadow var(--transition);
+}
+.header-btn:hover {
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+}
+.header-btn:active { background: var(--border); }
+.header-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.header-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
+}
+.header-btn[aria-pressed="true"]:hover { background: var(--accent-hover); }
+.header-btn svg { width: 18px; height: 18px; }
+
+.header-zoom { display: flex; gap: 4px; }
+
+.legend-dropdown {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 8px;
+  min-width: 200px;
+  max-width: 280px;
+  z-index: var(--z-tooltip);
+}
+.legend-dropdown.hidden { display: none; }
+
+.legend-dropdown-inner { font-size: 12px; }
+
+.legend-dropdown .legend-title {
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.legend-dropdown .legend-items-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.legend-dropdown .legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.legend-dropdown .legend-color {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgba(0,0,0,0.06);
+}
+
 /* ============================================
    PANES (Left Metrics, Right Route/Layer)
    ============================================ */
@@ -192,10 +278,12 @@ html, body {
   flex-direction: column;
   transform: translateX(-100%);
   transition: transform 240ms var(--ease);
-  overflow: hidden;
 }
 
-.pane:not(.hidden) { transform: translateX(0); }
+.pane:not(.hidden) {
+  transform: translateX(0);
+  display: flex !important;
+}
 
 .pane.right {
   left: auto;
@@ -203,7 +291,10 @@ html, body {
   transform: translateX(100%);
   box-shadow: -4px 0 24px rgba(0,0,0,0.08);
 }
-.pane.right:not(.hidden) { transform: translateX(0); }
+.pane.right:not(.hidden) {
+  transform: translateX(0);
+  display: flex !important;
+}
 
 .pane-header {
   display: flex;
@@ -366,7 +457,7 @@ html, body {
    ============================================ */
 .metrics-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 10px;
   margin-bottom: 20px;
 }
@@ -770,42 +861,6 @@ html, body {
   width: 22px;
   height: 22px;
   stroke-width: 1.5;
-}
-
-/* ============================================
-   LEGEND
-   ============================================ */
-.legend {
-  position: fixed;
-  bottom: 20px;
-  left: 20px;
-  z-index: var(--z-toolbar);
-  background: var(--bg-elevated);
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
-  font-size: 12px;
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.legend-title {
-  font-weight: 500;
-  color: var(--text-primary);
-  margin-bottom: 8px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.legend-items-row { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
-.legend-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
-.legend-color {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  flex-shrink: 0;
-  border: 1px solid rgba(0,0,0,0.06);
 }
 
 /* ============================================
