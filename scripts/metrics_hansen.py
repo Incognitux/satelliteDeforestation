@@ -51,7 +51,7 @@ def get_hansen_image(region: Optional[ee.Geometry] = None) -> ee.Image:
     """Get Hansen GFC image clipped to region."""
     if region is None:
         region = get_india_geometry()
-    return ee.Image(HANSEN_GFC).clip(region)
+    return cast(ee.Image, ee.Image(HANSEN_GFC).clip(region))
 
 
 def get_forest_mask_2000(
