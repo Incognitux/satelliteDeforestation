@@ -67,26 +67,33 @@ function initMap() {
     attributionControl: true
   });
 
-  // Base layer - OpenStreetMap
-  const baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  // Base layer - OSM Humanitarian (HOT) style
+  // Clean, minimal roads, no API key, no watermarks, works everywhere
+  // Specifically designed for data overlays - highways are very subtle
+  const baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, Tiles by <a href="https://hot.openstreetmap.org/">Humanitarian OpenStreetMap Team</a>',
+    subdomains: 'abc',
     maxZoom: 19
   }).addTo(map);
 
-  // Forest cover layer (placeholder - will be replaced by GEE tiles)
-  // For now, show a simple style
+  // Forest cover layer (GEE tiles)
   const forestCoverLayer = L.tileLayer(`${CONFIG.tileBase}/forest-cover/{z}/{x}/{y}.png`, {
-    attribution: 'Forest cover: Dynamic World / GEE',
+    attribution: 'Forest cover: Hansen GFC / GEE',
     opacity: 0.7,
     zIndex: 10
+  });
+
+  // Forest loss layer (GEE tiles)
+  const forestLossLayer = L.tileLayer(`${CONFIG.tileBase}/forest-loss/{z}/{x}/{y}.png`, {
+    attribution: 'Forest loss: Hansen GFC / GEE',
+    opacity: 0.8,
+    zIndex: 11
   });
 
   state.map = map;
   state.layers.base = baseLayer;
   state.layers.forestCover = forestCoverLayer;
-
-  // Forest cover layer is optional - add via layer control or user action
-  // forestCoverLayer.addTo(map);
+  state.layers.forestLoss = forestLossLayer;
 
   // Add legend
   addLegend(map);
@@ -108,6 +115,8 @@ function initMap() {
 // ============================================
 // Legend
 // ============================================
+let legendControl = null;
+
 function addLegend(map) {
   const legend = L.control({ position: 'bottomleft' });
 
@@ -116,28 +125,17 @@ function addLegend(map) {
     div.innerHTML = `
       <div class="legend-title">Forest Cover</div>
       <div class="legend-items-row">
-        <div class="legend-item">
-          <span class="legend-color" style="background: #1b5e20;"></span>
-          Dense
-        </div>
-        <div class="legend-item">
-          <span class="legend-color" style="background: #4caf50;"></span>
-          Moderate
-        </div>
-        <div class="legend-item">
-          <span class="legend-color" style="background: #8bc34a;"></span>
-          Sparse
-        </div>
-        <div class="legend-item">
-          <span class="legend-color" style="background: #fff3e0;"></span>
-          Non-Forest
-        </div>
+        <div class="legend-item"><span class="legend-color" style="background: #C1CEB1;"></span>Dense</div>
+        <div class="legend-item"><span class="legend-color" style="background: #D4DDC7;"></span>Moderate</div>
+        <div class="legend-item"><span class="legend-color" style="background: #E4EBDA;"></span>Sparse</div>
+        <div class="legend-item"><span class="legend-color" style="background: #F9F8F4;"></span>Non-Forest</div>
       </div>
     `;
     return div;
   };
 
   legend.addTo(map);
+  legendControl = legend;
   return legend;
 }
 
@@ -706,6 +704,9 @@ function initSearch(stateItems) {
 
   state.searchItems = stateItems;
 
+  const stateIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
+  const districtIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>`;
+
   input.addEventListener('input', (e) => {
     const query = e.target.value.toLowerCase().trim();
     if (query.length < 1) {
@@ -722,12 +723,18 @@ function initSearch(stateItems) {
       return;
     }
 
-    results.innerHTML = matches.map(item => `
-      <div class="search-result-item" data-type="${item.type}" data-name="${item.name}">
-        <div class="result-name">${item.name}</div>
-        <div class="result-type">${item.type}</div>
-      </div>
-    `).join('');
+    results.innerHTML = matches.map(item => {
+      const icon = item.type === 'state' ? stateIcon : districtIcon;
+      return `
+        <div class="search-result-item" data-type="${item.type}" data-name="${item.name}">
+          <span class="result-icon">${icon}</span>
+          <div class="result-info">
+            <div class="result-name">${item.name}</div>
+            <div class="result-type">${item.type}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
 
     results.classList.remove('hidden');
 
@@ -803,13 +810,13 @@ function initRouteTool() {
   toggleBtn.addEventListener('click', () => {
     state.ui.routeToolOpen = !state.ui.routeToolOpen;
     routeTool.classList.toggle('hidden', !state.ui.routeToolOpen);
-    toggleBtn.classList.toggle('active', state.ui.routeToolOpen);
+    toggleBtn.setAttribute('aria-expanded', state.ui.routeToolOpen);
   });
 
   closeBtn.addEventListener('click', () => {
     state.ui.routeToolOpen = false;
     routeTool.classList.add('hidden');
-    toggleBtn.classList.remove('active');
+    toggleBtn.setAttribute('aria-expanded', 'false');
   });
 
   startInput.addEventListener('click', () => enterRouteMode('start'));
@@ -1028,20 +1035,27 @@ function showRouteComparison(comparison) {
 
   const { eco, direct } = comparison;
 
+  const ecoIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
+  const directIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/>`;
+
   resultsDiv.innerHTML = `
-    <h4 style="margin-bottom: 12px; color: #1a1a2e;">Route Comparison</h4>
+    <div class="route-comparison-title">Route Comparison</div>
     <div class="route-comparison">
       <div class="route-option eco">
-        <h4>🌿 Eco-Friendly Route</h4>
-        <div class="route-metric"><span class="label">Distance</span><span class="value">${eco.distanceKm?.toFixed(1) || '—'} km</span></div>
-        <div class="route-metric"><span class="label">Forest Crossed</span><span class="value">${eco.forestCrossedHa?.toLocaleString() || '—'} ha</span></div>
-        <div class="route-metric"><span class="label">Est. Impact</span><span class="value">${eco.impactScore || '—'}</span></div>
+        <h4>${ecoIcon}<span>Eco-Friendly Route</span></h4>
+        <div class="route-metrics">
+          <div class="route-metric"><span class="label">Distance</span><span class="value">${eco.distanceKm?.toFixed(1) || '—'} km</span></div>
+          <div class="route-metric"><span class="label">Forest Crossed</span><span class="value">${eco.forestCrossedHa?.toLocaleString() || '—'} ha</span></div>
+          <div class="route-metric"><span class="label">Est. Impact</span><span class="value">${eco.impactScore || '—'}</span></div>
+        </div>
       </div>
       <div class="route-option direct">
-        <h4>📏 Direct Route</h4>
-        <div class="route-metric"><span class="label">Distance</span><span class="value">${direct.distanceKm?.toFixed(1) || '—'} km</span></div>
-        <div class="route-metric"><span class="label">Forest Crossed</span><span class="value">${direct.forestCrossedHa?.toLocaleString() || '—'} ha</span></div>
-        <div class="route-metric"><span class="label">Est. Impact</span><span class="value">${direct.impactScore || '—'}</span></div>
+        <h4>${directIcon}<span>Direct Route</span></h4>
+        <div class="route-metrics">
+          <div class="route-metric"><span class="label">Distance</span><span class="value">${direct.distanceKm?.toFixed(1) || '—'} km</span></div>
+          <div class="route-metric"><span class="label">Forest Crossed</span><span class="value">${direct.forestCrossedHa?.toLocaleString() || '—'} ha</span></div>
+          <div class="route-metric"><span class="label">Est. Impact</span><span class="value">${direct.impactScore || '—'}</span></div>
+        </div>
       </div>
     </div>
     <div class="route-savings">
@@ -1102,17 +1116,27 @@ function initLayerTool() {
   const toggleBtn = document.getElementById('toggle-layers');
   const layerTool = document.getElementById('layer-tool');
   const closeBtn = document.getElementById('close-layers');
+  const legendBtn = document.getElementById('toggle-legend');
 
   toggleBtn.addEventListener('click', () => {
     state.ui.layerToolOpen = !state.ui.layerToolOpen;
     layerTool.classList.toggle('hidden', !state.ui.layerToolOpen);
-    toggleBtn.classList.toggle('active', state.ui.layerToolOpen);
+    toggleBtn.setAttribute('aria-expanded', state.ui.layerToolOpen);
   });
 
   closeBtn.addEventListener('click', () => {
     state.ui.layerToolOpen = false;
     layerTool.classList.add('hidden');
-    toggleBtn.classList.remove('active');
+    toggleBtn.setAttribute('aria-expanded', 'false');
+  });
+
+  // Legend toggle
+  legendBtn.addEventListener('click', () => {
+    const legend = document.querySelector('.leaflet-control-container .legend');
+    if (legend) {
+      const isHidden = legend.classList.toggle('hidden');
+      legendBtn.setAttribute('aria-pressed', !isHidden);
+    }
   });
 
   // Base layer toggle
@@ -1130,6 +1154,15 @@ function initLayerTool() {
       state.layers.forestCover.addTo(state.map);
     } else {
       state.map.removeLayer(state.layers.forestCover);
+    }
+  });
+
+  // Forest loss layer toggle
+  document.getElementById('layer-loss').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      state.layers.forestLoss.addTo(state.map);
+    } else {
+      state.map.removeLayer(state.layers.forestLoss);
     }
   });
 
@@ -1216,6 +1249,9 @@ function showLayerInfo(type, feature) {
 
   let html = '';
 
+  const ecoIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M12 2l-6 6h12l-6 6"/>`;
+  const directIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/>`;
+
   if (type === 'state' || type === 'district') {
     html = `
       <div class="layer-detail">
@@ -1224,7 +1260,7 @@ function showLayerInfo(type, feature) {
           <span class="detail-label">Click for metrics</span>
           <span class="detail-value">→</span>
         </div>
-        <p style="margin-top: 8px; font-size: 0.8rem; color: #666;">
+        <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);">
           Click on the map to load forest metrics for this region
         </p>
       </div>
@@ -1233,7 +1269,6 @@ function showLayerInfo(type, feature) {
     // Get route comparison data from the route results
     const resultsDiv = document.getElementById('route-results');
     const isEco = feature.properties?.type === 'eco';
-    const routeType = isEco ? 'eco' : 'direct';
 
     // Try to extract metrics from the displayed comparison
     const ecoMetric = resultsDiv.querySelector('.route-option.eco .route-metric:nth-child(2) .value');
@@ -1246,7 +1281,7 @@ function showLayerInfo(type, feature) {
 
     html = `
       <div class="layer-detail">
-        <h5>${isEco ? '🌿 Eco-Friendly Route' : '📏 Direct Route'}</h5>
+        <h5>${isEco ? ecoIcon + ' Eco-Friendly Route' : directIcon + ' Direct Route'}</h5>
         <div class="detail-row">
           <span class="detail-label">Distance</span>
           <span class="detail-value">${distance}</span>
@@ -1255,7 +1290,7 @@ function showLayerInfo(type, feature) {
           <span class="detail-label">Forest Crossed</span>
           <span class="detail-value">${forestCrossed}</span>
         </div>
-        <p style="margin-top: 8px; font-size: 0.8rem; color: #666;">
+        <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);">
           Toggle visibility in the layer list above
         </p>
       </div>

@@ -22,8 +22,19 @@ import uvicorn
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
 from metrics import compute_metrics_for_geometry, compute_forest_crossed_by_line
+from metrics_hansen import (
+    compute_metrics_hansen,
+    compute_forest_crossed_by_line_hansen,
+    export_cost_grid_for_routing,
+    get_forest_mask_year,
+    get_annual_loss_mask,
+    DEFAULT_TREE_COVER_THRESHOLD,
+    MIN_MAPPING_UNIT_HA,
+    PERSISTENCE_YEARS
+)
 from cost_surface import create_forest_cost_surface, create_composite_cost_surface
 from route import compute_route_comparison, validate_points_in_india
+from route_local import compute_route_local, compute_route_gee_hansen, RoutingConfig
 from database import get_metrics as get_cached_metrics, get_state_geometry, get_district_geometry, get_metrics_stats
 
 # ============================================
@@ -33,16 +44,49 @@ EE_PROJECT = os.environ.get('EE_PROJECT', 'satellitedata-515017')
 INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]  # [west, south, east, north]
 INDIA_CENTER = [83.0, 22.0]  # [lon, lat]
 
+# Forest definition parameters (consistent with cost surface)
+TREE_COVER_THRESHOLD = 30
+# Corridor width for forest crossing calculation (meters) - wider to ensure pixel coverage at 30m scale
+FOREST_CORRIDOR_WIDTH_M = 2000
+
 # Async job storage (in-memory for MVP; use Redis in production)
 jobs: Dict[str, Dict[str, Any]] = {}
 job_executor = ThreadPoolExecutor(max_workers=4)
 
 def run_metrics_job(job_id: str, geometry: Dict[str, Any], year_start: int, year_end: int):
-    """Background task to compute metrics."""
+    """Background task to compute metrics (Dynamic World - legacy)."""
     try:
         jobs[job_id]['status'] = 'running'
         ee_geom = ee.Geometry(geometry)
         metrics = compute_metrics_for_geometry(ee_geom, year_start, year_end)
+        jobs[job_id]['status'] = 'completed'
+        jobs[job_id]['result'] = metrics
+    except Exception as e:
+        jobs[job_id]['status'] = 'failed'
+        jobs[job_id]['error'] = str(e)
+
+
+def run_metrics_job_hansen(
+    job_id: str,
+    geometry: Dict[str, Any],
+    year_start: int,
+    year_end: int,
+    tree_cover_threshold: int = DEFAULT_TREE_COVER_THRESHOLD,
+    min_mapping_unit_ha: float = MIN_MAPPING_UNIT_HA,
+    persistence_years: int = PERSISTENCE_YEARS
+):
+    """Background task to compute metrics using Hansen GFC."""
+    try:
+        jobs[job_id]['status'] = 'running'
+        ee_geom = ee.Geometry(geometry)
+        metrics = compute_metrics_hansen(
+            ee_geom,
+            year_start=year_start,
+            year_end=year_end,
+            tree_cover_threshold=tree_cover_threshold,
+            min_mapping_unit_ha=min_mapping_unit_ha,
+            persistence_years=persistence_years
+        )
         jobs[job_id]['status'] = 'completed'
         jobs[job_id]['result'] = metrics
     except Exception as e:
@@ -85,6 +129,7 @@ class RouteRequest(BaseModel):
     start: List[float]  # [lon, lat]
     end: List[float]    # [lon, lat]
     infrastructure_type: Optional[str] = "road"  # "road" | "railway"
+    use_local_routing: Optional[bool] = True  # Use local Dijkstra vs GEE detour
 
 class MetricsRequest(BaseModel):
     geometry: Dict[str, Any]  # GeoJSON geometry
@@ -94,6 +139,11 @@ class MetricsRequest(BaseModel):
     region_type: Optional[str] = None  # "state" | "district"
     region_name: Optional[str] = None
     state_name: Optional[str] = None  # for districts
+    # Hansen-specific parameters
+    tree_cover_threshold: Optional[int] = DEFAULT_TREE_COVER_THRESHOLD
+    min_mapping_unit_ha: Optional[float] = MIN_MAPPING_UNIT_HA
+    persistence_years: Optional[int] = PERSISTENCE_YEARS
+    use_hansen: Optional[bool] = True  # Use Hansen GFC vs Dynamic World
 
 # ============================================
 # GEE Helper Functions
@@ -213,6 +263,7 @@ async def get_districts(state: str = Query(..., description="State name (GAUL1_N
 async def get_metrics(request: MetricsRequest):
     """
     Compute forest metrics for a given geometry and year range.
+    Uses Hansen GFC by default (more accurate), falls back to Dynamic World.
     Returns immediately with a job ID for async polling, or cached results if available.
     """
     try:
@@ -256,13 +307,26 @@ async def get_metrics(request: MetricsRequest):
             'year_end': request.year_end
         }
 
-        # Submit to thread pool
-        job_executor.submit(run_metrics_job, job_id, geom, request.year_start, request.year_end)
+        # Submit to thread pool - use Hansen GFC by default
+        if request.use_hansen:
+            job_executor.submit(
+                run_metrics_job_hansen,
+                job_id,
+                geom,
+                request.year_start,
+                request.year_end,
+                request.tree_cover_threshold,
+                request.min_mapping_unit_ha,
+                request.persistence_years
+            )
+        else:
+            job_executor.submit(run_metrics_job, job_id, geom, request.year_start, request.year_end)
 
         return JSONResponse(content={
             'job_id': job_id,
             'status': 'pending',
-            'message': 'Metrics computation started. Poll /api/metrics/status/{job_id} for results.'
+            'message': 'Metrics computation started. Poll /api/metrics/status/{job_id} for results.',
+            'method': 'hansen_gfc' if request.use_hansen else 'dynamic_world'
         })
 
     except HTTPException:
@@ -305,11 +369,18 @@ async def get_metrics_get(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to compute metrics: {str(e)}")
 
+# Default tree cover threshold for forest definition (consistent with cost surface)
+TREE_COVER_THRESHOLD = 30
+# Corridor width for forest crossing calculation (meters) - wider to ensure pixel coverage at 30m scale
+FOREST_CORRIDOR_WIDTH_M = 2000
+
 @app.post("/api/route")
 async def generate_route(request: RouteRequest):
     """
     Generate eco-friendly route between two points.
-    Uses script modules for route computation.
+
+    Uses GEE detour method with Hansen GFC cost surface (recommended).
+    Local Dijkstra routing is available for shorter distances (< 100km).
     """
     try:
         # Validate points
@@ -317,39 +388,130 @@ async def generate_route(request: RouteRequest):
         if not is_valid:
             raise HTTPException(status_code=400, detail=error)
 
-        # Compute route comparison using script module
-        result = compute_route_comparison(
-            start=request.start,
-            end=request.end,
-            corridor_width_m=1000,
-            year=2024,
-            cost_weights=None,  # Use default forest-only cost for MVP
-            infrastructure_type=request.infrastructure_type  # "road" or "rail"
-        )
+        # Check distance for local routing eligibility
+        from route import compute_direct_route
+        direct = compute_direct_route(request.start, request.end)
+        distance_km = direct['distanceKm']
+
+        # Use local routing only for shorter distances to avoid pixel limit
+        use_local = request.use_local_routing and distance_km < 100
+
+        if use_local:
+            # Export cost grid and run local Dijkstra
+            cost_grid_data = export_cost_grid_for_routing(
+                start=request.start,
+                end=request.end,
+                buffer_km=2,  # Small buffer for local routing
+                year=2024,
+                infrastructure_type=request.infrastructure_type,
+                routing_scale=100
+            )
+
+            config = RoutingConfig(
+                resolution_m=100,
+                max_gradient_deg=30.0 if request.infrastructure_type == "road" else 2.0,
+                corridor_width_m=60.0 if request.infrastructure_type == "road" else 30.0,
+                enforce_max_gradient=True,
+                use_astar=True
+            )
+
+            local_result = compute_route_local(cost_grid_data, config)
+
+            # Compute forest crossed for both using Hansen (consistent threshold & wider corridor)
+            direct_forest_ha = compute_forest_crossed_by_line_hansen(
+                direct['geometry']['coordinates'],
+                FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
+            )
+            eco_forest_ha = compute_forest_crossed_by_line_hansen(
+                local_result['geometry']['coordinates'],
+                FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
+            )
+
+            direct_impact = direct_forest_ha / direct['distanceKm'] if direct['distanceKm'] > 0 else 0
+            eco_impact = eco_forest_ha / local_result['distanceKm'] if local_result['distanceKm'] > 0 else 0
+
+            savings_percent = ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100) if direct_forest_ha > 0 else 0
+
+            result = {
+                'ecoRoute': {
+                    'geometry': local_result['geometry'],
+                    'distanceKm': local_result['distanceKm'],
+                    'forestCrossedHa': round(eco_forest_ha, 2),
+                    'impactScore': round(eco_impact, 3)
+                },
+                'directRoute': {
+                    'geometry': direct['geometry'],
+                    'distanceKm': direct['distanceKm'],
+                    'forestCrossedHa': round(direct_forest_ha, 2),
+                    'impactScore': round(direct_impact, 3)
+                },
+                'comparison': {
+                    'eco': {
+                        'distanceKm': local_result['distanceKm'],
+                        'forestCrossedHa': round(eco_forest_ha, 2),
+                        'impactScore': round(eco_impact, 3)
+                    },
+                    'direct': {
+                        'distanceKm': direct['distanceKm'],
+                        'forestCrossedHa': round(direct_forest_ha, 2),
+                        'impactScore': round(direct_impact, 3)
+                    },
+                    'savings': {
+                        'forestHa': round(direct_forest_ha - eco_forest_ha, 2),
+                        'percentReduction': round(savings_percent, 1)
+                    }
+                },
+                'method': 'local_dijkstra'
+            }
+        else:
+            # Use GEE detour method with Hansen GFC cost surface
+            result = compute_route_gee_hansen(
+                start=request.start,
+                end=request.end,
+                corridor_width_m=1000,
+                year=2024,
+                tree_cover_threshold=TREE_COVER_THRESHOLD,
+                infrastructure_type=request.infrastructure_type
+            )
 
         return JSONResponse(content=result)
 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate route: {str(e)}")
+        # Fallback to original GEE method
+        try:
+            result = compute_route_comparison(
+                start=request.start,
+                end=request.end,
+                corridor_width_m=1000,
+                year=2024,
+                cost_weights=None,
+                infrastructure_type=request.infrastructure_type
+            )
+            result['method'] = 'gee_detour_fallback'
+            result['fallback_reason'] = str(e)
+            return JSONResponse(content=result)
+        except Exception as e2:
+            raise HTTPException(status_code=500, detail=f"Failed to generate route: {str(e2)}")
 
 # ============================================
 # Tile Endpoints
 # ============================================
 @app.get("/tiles/forest-cover/{z}/{x}/{y}.png")
-async def forest_cover_tile(z: int, x: int, y: int):
+async def forest_cover_tile(z: int, x: int, y: int, year: int = Query(2024, ge=2000, le=2024)):
     """
-    Serve forest cover tiles computed from Dynamic World (2024).
+    Serve forest cover tiles computed from Hansen GFC.
     Returns a PNG tile via redirect to GEE tile server.
     """
     try:
-        forest = get_dynamic_world_forest(2024)
+        forest = get_forest_mask_year(year)
 
+        # Hansen forest is binary, visualize with subtle green palette
         vis_params = {
             'min': 0,
             'max': 1,
-            'palette': ['#fff3e0', '#8bc34a', '#4caf50', '#1b5e20'],
+            'palette': ['#F9F8F4', '#E4EBDA', '#D4DDC7', '#C1CEB1'],
             'opacity': 0.7
         }
 
@@ -360,6 +522,64 @@ async def forest_cover_tile(z: int, x: int, y: int):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate tile: {str(e)}")
+
+
+@app.get("/tiles/forest-loss/{z}/{x}/{y}.png")
+async def forest_loss_tile(z: int, x: int, y: int, year: int = Query(2024, ge=2001, le=2024)):
+    """
+    Serve annual forest loss tiles from Hansen GFC.
+    Shows loss for a specific year with MMU and persistence filter.
+    """
+    try:
+        loss = get_annual_loss_mask(year)
+
+        vis_params = {
+            'min': 0,
+            'max': 1,
+            'palette': ['#fff3e0', '#ff9800', '#f44336', '#b71c1c'],
+            'opacity': 0.8
+        }
+
+        map_id = loss.getMapId(vis_params)
+        tile_url = f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
+
+        return RedirectResponse(url=tile_url.format(z=z, x=x, y=y))
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to generate loss tile: {str(e)}")
+
+
+@app.get("/tiles/cost-surface/{z}/{x}/{y}.png")
+async def cost_surface_tile(
+    z: int, x: int, y: int,
+    year: int = Query(2024, ge=2000, le=2024),
+    infrastructure_type: str = Query("road", regex="^(road|rail)$")
+):
+    """
+    Serve cost surface tiles for routing visualization.
+    """
+    try:
+        from cost_surface import create_composite_cost_surface
+        cost = create_composite_cost_surface(year)
+
+        if infrastructure_type == "rail":
+            from cost_surface import create_slope_cost_surface
+            slope_cost = create_slope_cost_surface(max_slope_cost=15.0)
+            cost = cost.add(slope_cost.multiply(0.5))
+
+        vis_params = {
+            'min': 1,
+            'max': 50,
+            'palette': ['#ffffb2', '#fecc5c', '#fd8d3c', '#f03b20', '#bd0026']
+        }
+
+        map_id = cost.getMapId(vis_params)
+        tile_url = f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
+
+        return RedirectResponse(url=tile_url.format(z=z, x=x, y=y))
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to generate cost surface tile: {str(e)}")
 
 # ============================================
 # Static file serving for frontend

@@ -9,93 +9,158 @@
 </head>
 <body>
   <div id="map"></div>
-  <div id="left-pane" class="hidden">
+
+  <!-- App Header -->
+  <header class="app-header" role="banner">
+    <div class="header-inner">
+      <div class="header-brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 2v20M12 2l-6 6h12l-6 6"/></svg>
+        <span class="brand-text">ForestWatch</span>
+      </div>
+      <span class="header-context">India Forest Cover</span>
+    </div>
+  </header>
+
+  <!-- Left Pane: Forest Metrics -->
+  <aside id="left-pane" class="pane" role="complementary" aria-label="Forest metrics">
     <div class="pane-header">
       <h2 id="pane-title">Forest Metrics</h2>
-      <button id="close-pane" aria-label="Close pane">×</button>
+      <button id="close-pane" class="pane-close" aria-label="Close metrics pane">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
-    <div id="search-box" class="search-container">
-      <input type="text" id="search-input" placeholder="Search states..." aria-label="Search states">
-      <div id="search-results" class="search-results hidden"></div>
+    <div class="search-container">
+      <label for="search-input" class="sr-only">Search states or districts</label>
+      <div class="search-input-wrapper">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="search-input" placeholder="Search states or districts" aria-label="Search states and districts" autocomplete="off">
+      </div>
+      <div id="search-results" class="search-results hidden" role="listbox"></div>
     </div>
-    <div id="pane-content">
-      <!-- Metrics and chart will be injected here -->
+    <div id="pane-content" class="pane-content">
       <p class="placeholder">Click a state on the map to see forest metrics.</p>
     </div>
-  </div>
-  <div id="route-tool" class="hidden">
-    <div class="route-header">
-      <h3>Eco-Friendly Route</h3>
-      <button id="close-route" aria-label="Close route tool">×</button>
+  </aside>
+
+  <!-- Right Pane: Route Tool -->
+  <aside id="route-tool" class="pane right" role="complementary" aria-label="Route tool">
+    <div class="pane-header">
+      <h2>Route</h2>
+      <button id="close-route" class="pane-close" aria-label="Close route pane">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
-  </div>
-  <div id="layer-tool" class="hidden">
-    <div class="route-header">
-      <h3>Layer Control</h3>
-      <button id="close-layers" aria-label="Close layer tool">×</button>
+    <div class="pane-body">
+      <form id="route-form" class="route-form">
+        <div class="input-group">
+          <label for="start-point">Start</label>
+          <div class="input-with-icon">
+            <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+            <input type="text" id="start-point" placeholder="Click map or enter lat,lon" readonly aria-describedby="start-hint">
+          </div>
+          <span id="start-hint" class="input-hint">Click on map to set</span>
+        </div>
+        <div class="input-group">
+          <label for="end-point">Destination</label>
+          <div class="input-with-icon">
+            <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <input type="text" id="end-point" placeholder="Click map or enter lat,lon" readonly aria-describedby="end-hint">
+          </div>
+          <span id="end-hint" class="input-hint">Click on map to set</span>
+        </div>
+        <div class="input-group">
+          <label for="infrastructure-type">Infrastructure</label>
+          <div class="select-wrapper">
+            <select id="infrastructure-type">
+              <option value="road">Road</option>
+              <option value="rail">Railway</option>
+            </select>
+            <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" id="clear-route" class="btn btn-secondary" disabled>Clear</button>
+          <button type="submit" id="generate-route" class="btn btn-primary" disabled>Generate Route</button>
+        </div>
+      </form>
+      <div id="route-results" class="route-results hidden" aria-live="polite"></div>
     </div>
-    <div class="route-inputs" id="layer-controls">
-      <div class="input-group">
-        <label>Base Layers</label>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-base" checked>
-          <span class="layer-label">OpenStreetMap</span>
+  </aside>
+
+  <!-- Right Pane: Layer Control -->
+  <aside id="layer-tool" class="pane right" role="complementary" aria-label="Layer control">
+    <div class="pane-header">
+      <h2>Layers</h2>
+      <button id="close-layers" class="pane-close" aria-label="Close layers pane">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="pane-body">
+      <div class="layer-controls" id="layer-controls">
+        <fieldset class="layer-group">
+          <legend>Base Layer</legend>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-base" checked>
+            <span class="layer-label">Light Basemap</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="layer-group">
+          <legend>Forest Data</legend>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-forest" data-layer="forestCover">
+            <span class="layer-label">Forest Cover (2024)</span>
+          </label>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-loss" data-layer="forestLoss">
+            <span class="layer-label">Forest Loss (2024)</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="layer-group">
+          <legend>Boundaries</legend>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-states" checked data-layer="states">
+            <span class="layer-label">State Boundaries</span>
+          </label>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-districts" data-layer="districts">
+            <span class="layer-label">District Boundaries</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="layer-group" id="route-layers-group" hidden>
+          <legend>Routes</legend>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-eco-route" data-layer="route">
+            <span class="layer-label">Eco-Friendly Route</span>
+          </label>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-direct-route" data-layer="routeDirect">
+            <span class="layer-label">Direct Route</span>
+          </label>
+        </fieldset>
+
+        <div class="layer-info" id="layer-info">
+          <p class="placeholder">Click a layer on the map to see details</p>
         </div>
-      </div>
-      <div class="input-group">
-        <label>Overlay Layers</label>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-forest" data-layer="forestCover">
-          <span class="layer-label">Forest Cover (2024)</span>
-        </div>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-states" checked data-layer="states">
-          <span class="layer-label">State Boundaries</span>
-        </div>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-districts" data-layer="districts">
-          <span class="layer-label">District Boundaries</span>
-        </div>
-      </div>
-      <div class="input-group" id="route-layers-group" style="display: none;">
-        <label>Route Layers</label>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-eco-route" data-layer="route">
-          <span class="layer-label">🌿 Eco-Friendly Route</span>
-        </div>
-        <div class="layer-toggle">
-          <input type="checkbox" id="layer-direct-route" data-layer="routeDirect">
-          <span class="layer-label">📏 Direct Route</span>
-        </div>
-      </div>
-      <div class="layer-info" id="layer-info">
-        <p class="placeholder">Click a layer on the map to see details</p>
       </div>
     </div>
+  </aside>
+
+  <!-- Toolbar (replaces FABs) -->
+  <div id="toolbar" class="toolbar" role="toolbar" aria-label="Map tools">
+    <button id="toggle-route" class="tool-btn" aria-label="Open route tool" aria-expanded="false" title="Route Tool">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+    </button>
+    <button id="toggle-layers" class="tool-btn" aria-label="Open layer control" aria-expanded="false" title="Layer Control">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+    </button>
+    <button id="toggle-legend" class="tool-btn" aria-label="Toggle legend" aria-pressed="true" title="Toggle Legend">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+    </button>
   </div>
-    <div class="route-inputs">
-      <div class="input-group">
-        <label for="start-point">Start</label>
-        <input type="text" id="start-point" placeholder="Click on map or enter lat,lon" readonly>
-      </div>
-      <div class="input-group">
-        <label for="end-point">Destination</label>
-        <input type="text" id="end-point" placeholder="Click on map or enter lat,lon" readonly>
-      </div>
-      <div class="input-group">
-        <label for="infrastructure-type">Infrastructure Type</label>
-        <select id="infrastructure-type">
-          <option value="road">🛣️ Road</option>
-          <option value="rail">🚂 Railway</option>
-        </select>
-      </div>
-      <button id="generate-route" class="btn-primary" disabled>Generate Route</button>
-      <button id="clear-route" class="btn-secondary" disabled>Clear</button>
-    </div>
-    <div id="route-results" class="hidden"></div>
-  </div>
-  <button id="toggle-route" class="fab" title="Eco-Friendly Route">🛤️</button>
-  <button id="toggle-layers" class="fab" style="bottom: 96px;" title="Layer Control">🗂️</button>
+
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/static/app.js"></script>
 </body>
