@@ -1,268 +1,255 @@
 # ForestWatch — Team Handoff Document
 
-**Project:** BMSIT&M Environmental Science Project BCSP508, Batch 39 (2026-27)
-**Repo:** `satelliteDeforestation`
+**Project:** BMSIT&M Environmental Science Project BCSP508, Batch 39 (2026-27)  
+**Repo:** `satelliteDeforestation`  
+**Canonical Task Tracker:** [`tasks.md`](tasks.md)  
 **Last updated:** 2026-12-06
 
 ---
 
-## 🎯 Project Summary
+## Project Summary
 
-ForestWatch is an interactive web map for monitoring forest cover in India and generating eco-friendly infrastructure routes (roads, railways). It uses **Google Earth Engine (GEE)** with **Hansen Global Forest Change (GFC v1.13, 2025)** as the primary dataset.
+ForestWatch is an interactive web map for monitoring forest cover in India and generating eco-friendly infrastructure routes (roads, railways). It uses **Google Earth Engine (GEE)** with **Hansen Global Forest Change (`UMD/hansen/global_forest_change_2025_v1_13`)** as the primary forest dataset (`30%` canopy threshold) and **Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`)** for two-year clearing and linear-road change detection.
 
-**Core features (working):**
-1. India forest cover map (2024) with 10-year trend charts
-2. State/district boundaries (GAUL 2025) with search
-3. **Eco-friendly route tool** — pick start/destination, get least-cost path avoiding forests
-4. Layer control panel (forest cover, forest loss, boundaries, routes)
-5. Clean GFW-inspired UI with OSM Humanitarian basemap
+**Core features (implemented):**
+1. India forest cover & annual loss tile map (`2000–2024`) served via a server-side PNG tile proxy (`tile_server/cache.py`, no raw GEE `?token=` URLs leaked to the client)
+2. State/district boundaries (`FAO/GAUL/2025/level1` & `level2`) with pre-compressed GeoJSON caching, SQLite WAL storage, and search
+3. **Eco-friendly route tool (C4 + M3)** — composite cost surface (canopy cover, historical loss, WDPA protected areas, JRC surface water, SRTM slope), local Dijkstra/A* with engineering constraints and alternative routes (`< 100 km`), and GEE detour fallback (`>= 100 km`)
+4. **Change detection (C1)** — two-year Sentinel-2 NDVI + Hansen GFC clearing and linear road-like patch detection (`POST /api/change`)
+5. **Boundary compliance screening (C2)** — compares clearings against an optional official `approved_boundary` or symmetric `buffer_fallback` (`500 m` / `1000 m` default / `2000 m`, `POST /api/compliance`)
+6. **Ecological impact & fragmentation (C3)** — forest loss (ha), `connectedComponents` fragmentation indicators, WDPA/RESOLVE crossings, and ecological risk score (`POST /api/impact`)
+7. **Accuracy assessment scaffold (M2)** — confusion matrix, kappa, and GEE point sampling (`POST /api/accuracy`; requires real ground-truth samples)
 
-**Scope:** India only. No other countries.
+**Scope:** India only (`[68.0, 6.0, 98.0, 38.0]`). No other countries.
 
 ---
 
-## 🏗 Architecture
+## Architecture
 
 ```
 webmap/
-├── backend/          # FastAPI server
-│   └── main.py       # API endpoints, GEE init, job queue
-├── frontend/         # Vanilla JS + Leaflet
-│   ├── index.html    # Map + 3 panes (metrics, route, layers)
-│   ├── style.css     # GFW-inspired design system
-│   └── app.js        # Map logic, UI state, API calls
-scripts/              # Reusable GEE/Python processing
-├── metrics_hansen.py # Forest metrics (Hansen GFC)
-├── route_local.py    # Local Dijkstra/A* routing
-├── route.py          # GEE detour routing
-├── cost_surface.py   # Cost surface creation
-└── database.py       # SQLite cache (MVP)
-notebooks/            # Exploration (keep outputs cleared)
-data/                 # Small inputs only (git-ignored large files)
-docs/                 # Synopsis, notes
+├── backend/                  # FastAPI server
+│   └── main.py               # API endpoints, lazy GEE init, bounded job store, PNG tile proxy
+├── frontend/                 # Vanilla HTML/CSS/JS + Leaflet (CDN in index.html)
+│   ├── index.html            # Map + header + 3 panes (left metrics/C1, route/C2-C4, layers)
+│   ├── style.css             # Design system
+│   └── app.js                # Map logic, UI state, AbortController fetches, C1-C4 controls
+tile_server/
+└── cache.py                  # Thread-safe MapIdCache (45m TTL) + TileByteCache (60m TTL)
+scripts/                      # Reusable GEE/Python processing
+├── metrics_hansen.py         # Forest metrics & multi-factor routing cost grid (Hansen GFC)
+├── metrics.py                # Legacy Dynamic World metrics helper
+├── cost_surface.py           # Composite ecological cost surface (forest, loss, WDPA, water, slope)
+├── route.py                  # GEE direct, detour, and alternative routing
+├── route_local.py            # Local Dijkstra/A* & distinct alternative routes
+├── change_detection.py       # C1: Sentinel-2 + Hansen clearing & linear road detection
+├── compliance.py             # C2: Approved boundary vs. buffer fallback screening
+├── impact.py                 # C3: Fragmentation, WDPA/ecoregion crossings & risk score
+├── accuracy_assessment.py    # M2: Confusion matrix & GEE sampleRegions scaffold
+├── database.py               # SQLite WAL cache + in-memory boundary caches
+├── db_migrate.py             # D1: SQLite -> PostgreSQL + PostGIS migrator
+└── export_tiles.py           # T1: GEE -> GCS Cloud Optimized GeoTIFF exporter
+database/
+└── schema.sql                # PostgreSQL + PostGIS schema
+tests/                        # Offline unit & API wiring tests (mocked GEE)
+notebooks/                    # Exploration notebooks (keep outputs cleared)
+data/                         # Small inputs + pre-populated SQLite cache (forestwatch.db)
+docs/                         # Decisions, setup, boundary rules, local steps, CLI reference
 ```
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
-- Python 3.11+
-- GEE account with project `satellitedata-515017`
-- Earth Engine Python API authenticated
+- Python `3.10+` (CI pinned to Python `3.14` in `.github/workflows/ci.yml`)
+- Google Cloud Project with Earth Engine API enabled (`EE_PROJECT` env var — **no hardcoded default**)
+- Earth Engine OAuth or service account credentials
 
 ### Setup
 ```bash
 cd satelliteDeforestation
 python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt  # or pip install fastapi uvicorn ee geemap leaflet
 ```
-
-### Run Backend
-```bash
-.venv/bin/python -m webmap.backend.main
-# Serves at http://localhost:8000
-```
+- **Windows (PowerShell):**
+  ```powershell
+  .\.venv\Scripts\Activate.ps1
+  pip install -r requirements.txt
+  ```
+- **Linux / macOS (bash):**
+  ```bash
+  source .venv/bin/activate
+  pip install -r requirements.txt
+  ```
 
 ### GEE Auth (one-time)
-```bash
-earthengine authenticate --project=satellitedata-515017
-# Or set GOOGLE_APPLICATION_CREDENTIALS env var
-```
+- **Windows (PowerShell):**
+  ```powershell
+  $env:EE_PROJECT="<your-gcp-project-id>"
+  python init.py
+  ```
+- **Linux / macOS (bash):**
+  ```bash
+  export EE_PROJECT="<your-gcp-project-id>"
+  python init.py
+  # Or set GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+  ```
+
+### Run Backend
+- **Windows (PowerShell):**
+  ```powershell
+  $env:EE_PROJECT="<your-gcp-project-id>"
+  .\.venv\Scripts\python.exe -m webmap.backend.main
+  ```
+- **Linux / macOS (bash):**
+  ```bash
+  export EE_PROJECT="<your-gcp-project-id>"
+  .venv/bin/python -m webmap.backend.main
+  # Serves at http://localhost:8000
+  ```
 
 ---
 
-## 🔑 Key Configuration
+## Key Configuration
 
 | Setting | Value | Location |
 |---------|-------|----------|
-| GEE Project | `satellitedata-515017` | `main.py:43` |
-| India Bounds | `[68, 6, 98, 38]` | `main.py:44` |
-| Tree Cover Threshold | `30%` | `metrics_hansen.py:28`, `main.py:52` |
-| Min Mapping Unit | `0.5 ha` | `metrics_hansen.py:29` |
-| Persistence Years | `2` | `metrics_hansen.py:30` |
-| Forest Corridor Width | `2000m` | `main.py:53`, `route_local.py:416` |
-| Routing Scale | `100m` | `main.py:407` |
+| GEE Project (`EE_PROJECT`) | Required env var (no fallback) | `webmap/backend/main.py:121-130` |
+| India Bounds | `[68.0, 6.0, 98.0, 38.0]` | `webmap/backend/main.py:82` |
+| Tree Cover Threshold | `30%` (`DEFAULT_TREE_COVER_THRESHOLD = 30`) | `scripts/metrics_hansen.py:34`, `webmap/backend/main.py:86` |
+| Min Mapping Unit | `0.5 ha` | `scripts/metrics_hansen.py:35` |
+| Persistence Years | `2` | `scripts/metrics_hansen.py:36` |
+| Forest Corridor Width | `2000 m` | `webmap/backend/main.py:88` |
+| Local Routing Scale | `100 m` (auto-scales under 220k px) | `webmap/backend/main.py:907`, `scripts/metrics_hansen.py:453` |
+| Road / Rail Constraints | Road: `30°` max slope, `60 m` corridor; Rail: `2°`, `30 m` | `webmap/backend/main.py:912-913` |
+| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` | `webmap/backend/main.py:92-93, 162-206` |
+| Max GeoJSON Payload | `500 KB` (`500 * 1024` bytes) | `webmap/backend/main.py:91` |
 
 ---
 
-## 📡 API Endpoints
+## API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/health` | Health check |
-| GET | `/api/states` | State boundaries (GeoJSON) |
-| GET | `/api/districts?state=X` | District boundaries for state |
-| POST | `/api/metrics` | Async forest metrics job (Hansen GFC) |
-| GET | `/api/metrics/status/{job_id}` | Poll job status |
-| POST | `/api/route` | Generate eco-friendly route |
-| GET | `/tiles/forest-cover/{z}/{x}/{y}.png` | Forest cover tiles (Hansen) |
-| GET | `/tiles/forest-loss/{z}/{x}/{y}.png` | Forest loss tiles (Hansen) |
-| GET | `/tiles/cost-surface/{z}/{x}/{y}.png` | Cost surface tiles |
+| `GET` | `/health` | Health check & `ee_initialized` flag |
+| `GET` | `/api/cache/stats` | SQLite metrics cache + `TileServerCache` statistics |
+| `GET` | `/api/states` | State boundaries (GeoJSON, pre-compressed gzip support) |
+| `GET` | `/api/districts?state=X` | District boundaries for state (GeoJSON, gzip support) |
+| `POST` | `/api/metrics` | Cached metrics lookup or async Hansen/DW metrics job |
+| `GET` | `/api/metrics` | Synchronous metrics query for small geometries |
+| `GET` | `/api/metrics/status/{job_id}` | Poll async metrics job status |
+| `POST` | `/api/route` | Eco-friendly route, direct comparison, and alternative routes |
+| `POST` | `/api/change` | Two-year Sentinel-2 + Hansen clearing & linear road detection (C1) |
+| `POST` | `/api/compliance` | Approved boundary vs. buffer fallback clearing screening (C2) |
+| `POST` | `/api/impact` | Forest loss, fragmentation, WDPA/ecoregion crossings & risk score (C3) |
+| `POST` | `/api/accuracy` | Confusion matrix & accuracy metrics on real reference samples (M2) |
+| `GET` | `/tiles/forest-cover/{z}/{x}/{y}.png` | Proxied forest cover PNG tiles (Hansen GFC) |
+| `GET` | `/tiles/forest-loss/{z}/{x}/{y}.png` | Proxied annual forest loss PNG tiles (Hansen GFC) |
+| `GET` | `/tiles/cost-surface/{z}/{x}/{y}.png` | Proxied composite cost surface PNG tiles |
 
 ---
 
-## 🗺 Frontend Structure
+## Frontend Structure (`webmap/frontend/`)
 
-### Panes (slide-in from edges)
-- **Left (`#left-pane`)**: Forest metrics + search + trend chart
-- **Right (`#route-tool`)**: Route tool (start/end, infra type, generate)
-- **Right (`#layer-tool`)**: Layer control (base, forest, loss, boundaries, routes)
+### Panes & C1–C4 UI Controls (`index.html`, `app.js`)
+- **Left (`#left-pane`)**: State/district search, forest metrics, 10-year trend chart, and **C1 Change Detection** (`#change-detection-panel`: `#change-year-before`, `#change-year-after`, `#detect-clearings-btn`, `#change-results`)
+- **Right (`#route-tool`)**:
+  - **C4 Routing**: Start/destination point pickers, `#infrastructure-type` (`road` / `rail`), `#generate-route`, `#route-results` (eco vs. direct vs. alternatives)
+  - **C2 & C3 Impact & Compliance Review** (`#route-assessment-panel`): `#buffer-width-select` (`500 m`, `1000 m` default, `2000 m`), `#approved-boundary-input` / `#approved-boundary-file` GeoJSON upload, `#assess-impact-compliance-btn`, `#detect-corridor-clearings-btn`, `#impact-results`, `#compliance-results`, `#route-change-results`
+- **Right (`#layer-tool`)**: Toggleable base layer, `#layer-forest`, `#layer-loss`, `#layer-clearings` (C1), `#layer-states`, `#layer-districts`, `#layer-eco-route`, `#layer-direct-route`, `#layer-alt-route` (C4)
 
-### FABs (bottom-right)
-- `🛤️` — Toggle route tool
-- `🗂️` — Toggle layer control
-
-### Key JS State (`app.js`)
+### Key JS State (`app.js:109-160`)
 ```js
 state = {
   map: L.Map,
-  layers: { base, forestCover, forestLoss, states, districts, route, routeDirect, startMarker, endMarker },
+  layers: { base, forestCover, forestLoss, clearings, states, districts, route, routeDirect, routeAlt, startMarker, endMarker },
   ui: { leftPaneOpen, routeToolOpen, routeMode, placingPoint, selectedState, selectedDistrict, layerToolOpen },
-  data: { states, districts },
+  data: { states, statesPromise, districts, districtsCache, loadedDistrictsState, currentTrendData, lastRouteData, lastEcoRouteCorridor, lastImpactData, lastComplianceData, lastChangeData },
+  controllers: { districts, metrics, trend, route, impact, compliance, change },
   metricsJob: null
 }
 ```
 
----
-
-## 🌲 Hansen GFC Details
-
-**Dataset:** `UMD/hansen/global_forest_change_2025_v1_13`
-- `treecover2000` — % canopy cover in 2000 (0-100)
-- `loss` — Forest loss 2000-2024 (1 = loss)
-- `gain` — Forest gain 2000-2024 (1 = gain)
-- `lossyear` — Year of loss (1-24 = 2001-2024)
-- `datamask` — Data quality mask
-
-**Forest definition:** `treecover2000 >= 30%` AND `datamask == 1`
-**Loss detection:** Annual `lossyear` with MMU (0.5 ha = ~6 pixels) + persistence filter
-
----
-
-## 🛣 Routing Implementation
-
-### Two Modes
-1. **GEE Detour (default, all distances)** — `compute_route_gee_hansen()`
-   - Creates cost surface in GEE (forest cost 1-100 + slope for rail)
-   - Samples midpoint cost, creates perpendicular detour
-   - Returns eco vs direct route comparison
-
-2. **Local Dijkstra/A* (distances < 100km)** — `compute_route_local()`
-   - Exports cost grid via `sampleRectangle` (262k pixel limit)
-   - Runs Dijkstra/A* locally with `networkx`
-   - Engineering constraints: max gradient, corridor width
-
-### Cost Surface
-- **Road:** Forest cost (1-100) only
-- **Rail:** Forest cost + 0.5 × slope cost (max 2° gradient)
-- **Scale:** 100m (reduces pixels 11× vs 30m native)
-
----
-
-## 💾 Database (MVP: SQLite)
-
-**File:** `forestwatch.db` (git-ignored)
-**Tables:**
-- `metrics_cache` — region_type, region_name, year_start, year_end, metrics_json, computed_at
-- `regions` — region_type, name, state_name, geometry (GeoJSON)
-
-**Use:** Caches metrics for instant repeat queries. Falls back to async GEE job if not cached.
-
----
-
-## 🎨 Design System (CSS Variables)
-
-```css
-:root {
-  --forest-dark: #1b4d36;
-  --forest-main: #2d6a4f;
-  --forest-light: #40916c;
-  --forest-pale: #e8f5e9;
-  --bg: #f5f7f6;
-  --bg-elevated: #ffffff;
-  --text-primary: #1a1c1e;
-  --text-secondary: #5a5e62;
-  --text-muted: #94989b;
-  --border: #e0e3e2;
-  --radius: 8px;
-  --shadow: 0 2px 8px rgba(0,0,0,0.08);
-}
-```
-
 **Basemap:** OSM Humanitarian (HOT) — `https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png`
-- Clean, minimal highways, no API key, no watermarks
 
 ---
 
-## ⚠️ Known Issues / Gotchas
+## Caching & Tile Proxy Architecture
 
-| Issue | Workaround |
-|-------|------------|
-| GEE map tokens expire ~1-2 hrs | Refresh page; long-term: persistent tile server (T1) |
-| `sampleRectangle` 262k pixel limit | Local routing limited to ~2km buffer, 100m scale |
-| No city polygons in GEE | Districts only (GAUL Level 2); city search TBD |
-| Dynamic World code unused | Remove `metrics.py` legacy functions |
-| In-memory job queue | Doesn't survive restart; migrate to Redis/Postgres |
-
----
-
-## 📋 Team Workflow (from AGENTS.md)
-
-1. **Claim a task** in `tasks.md` (name + date)
-2. **Work on one task per session**
-3. **Touch only files listed** for that task
-4. **When done:** tick box, note cross-task impacts
-5. **Ask before** adding local steps (doc in `docs/local-steps.md`)
-6. **Never hardcode** coordinates, state names, sample regions in pipeline code
+- **Pre-compressed GeoJSON + In-Memory Boundary Cache:** `scripts/database.py` caches states/districts in memory behind `_cache_lock`, and `webmap/backend/main.py` maintains pre-serialized and gzip-compressed GeoJSON byte buffers (`_states_json_bytes`, `_states_gzip_bytes`, `_districts_payload_cache`) serving `Accept-Encoding: gzip` directly with `Cache-Control: public, max-age=3600`.
+- **SQLite WAL Mode:** `scripts/database.py:45-52` enables `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;`, and `PRAGMA busy_timeout=5000;` on `data/forestwatch.db` (WAL/journal sidecars `*.db-wal`, `*.db-shm`, `*.db-journal` are git-ignored). Tables: `states`, `districts`, `forest_metrics` (with `method` and `tree_cover_threshold` columns and `idx_metrics_unique_norm`).
+- **Server-Side PNG Tile Proxy (`tile_server/cache.py`):**
+  - `MapIdCache` caches GEE `getMapId` metadata for **45 minutes** (`DEFAULT_MAP_ID_TTL_SECONDS = 2700`) with single-flight locking so concurrent pan/zoom requests trigger only one `getMapId` call.
+  - `TileByteCache` caches rendered PNG tile bytes (default **60 minutes** TTL, `2048` entries, `128 MB` max) and fetches upstream GEE tiles via a pooled `requests.Session` (`_http_session`).
+  - Clients request `/tiles/*` from FastAPI and receive `image/png` bytes — raw GEE `?token=` strings never leave the server. On upstream `401`/`403`, `_fetch_tile_png_sync` invalidates the cached map ID and refreshes once automatically.
 
 ---
 
-## 🔗 Key Files to Know
+## Known Issues / Gotchas
+
+| Issue | Status / Workaround |
+|-------|---------------------|
+| `sampleRectangle` `262,144`-pixel limit | `_compute_adaptive_corridor` in `scripts/metrics_hansen.py` auto-scales resolution (up to `500 m`) and shrinks corridor buffer to stay under `220,000` pixels; routes `>= 100 km` use GEE detour (`generate_alternative_routes_gee`) |
+| No city polygon dataset in GEE | Districts only (`FAO/GAUL/2025/level2`) per `docs/decisions.md` D1 |
+| In-memory job store (`jobs` dict) | Thread-safe & bounded (`MAX_JOBS=500`, `3600s` TTL), but does not survive process restarts; PostgreSQL `routing_jobs` schema + `scripts/db_migrate.py` ready for multi-worker production (D1) |
+| M2 accuracy validation blocked on field data | Framework (`scripts/accuracy_assessment.py`, `POST /api/accuracy`) is implemented and tested, but requires real GPS ground-truth samples (never synthesize ground truth) |
+| Legacy `scripts/metrics.py` | Retained only as an explicit fallback (`use_hansen=False` or `--dataset dw`); Hansen GFC (`metrics_hansen.py`) is the default everywhere |
+
+---
+
+## Team Workflow (from `AGENTS.md`)
+
+1. **Claim a task** in [`tasks.md`](tasks.md) (name + date)
+2. **Work on one task per session** and touch only files listed for that task
+3. **When done:** tick the box in `tasks.md` and note cross-task impacts
+4. **Ask before** adding local processing steps (document in [`docs/local-steps.md`](docs/local-steps.md))
+5. **Never hardcode** coordinates, state names, sample regions, or GEE project IDs in pipeline code
+
+---
+
+## Key Files to Know
 
 | File | Purpose |
 |------|---------|
-| `AGENTS.md` | Project rules, decisions, conventions |
-| `tasks.md` | Task tracker (this file) |
-| `webmap/backend/main.py` | API, GEE init, routing logic |
-| `webmap/frontend/app.js` | Map, UI, panes, search, routing |
-| `webmap/frontend/style.css` | Design system, components |
-| `scripts/metrics_hansen.py` | All forest metrics (Hansen GFC) |
-| `scripts/route_local.py` | Local Dijkstra/A*, cost grid export |
-| `scripts/cost_surface.py` | Cost surface creation |
-| `scripts/database.py` | SQLite cache |
+| [`AGENTS.md`](AGENTS.md) | Project rules, domain rules, conventions |
+| [`tasks.md`](tasks.md) | Canonical task tracker |
+| [`webmap/backend/main.py`](webmap/backend/main.py) | FastAPI backend, endpoints, validation, PNG tile proxy |
+| [`webmap/frontend/app.js`](webmap/frontend/app.js) | Map UI, search, panes, C1–C4 controls |
+| [`tile_server/cache.py`](tile_server/cache.py) | `MapIdCache`, `TileByteCache`, `TileServerCache` |
+| [`scripts/metrics_hansen.py`](scripts/metrics_hansen.py) | Hansen GFC metrics & routing cost grid |
+| [`scripts/cost_surface.py`](scripts/cost_surface.py) | Composite cost surface (forest, loss, WDPA, water, slope) |
+| [`scripts/route_local.py`](scripts/route_local.py) | Local Dijkstra/A* & alternative routes |
+| [`scripts/change_detection.py`](scripts/change_detection.py) | C1 Sentinel-2 + Hansen change detection |
+| [`scripts/compliance.py`](scripts/compliance.py) | C2 Approved boundary vs. buffer fallback screening |
+| [`scripts/impact.py`](scripts/impact.py) | C3 Fragmentation, crossings & risk score |
+| [`scripts/accuracy_assessment.py`](scripts/accuracy_assessment.py) | M2 Confusion matrix & point sampling |
+| [`scripts/database.py`](scripts/database.py) | SQLite WAL cache |
+| [`scripts/db_migrate.py`](scripts/db_migrate.py) | SQLite -> PostgreSQL/PostGIS migration CLI |
+| [`scripts/export_tiles.py`](scripts/export_tiles.py) | GEE -> GCS COG export CLI |
 
 ---
 
-## 🧪 Testing Checklist
+## CI & Type-Safety Conventions (`ruff` + `mypy`)
+
+- **Ruff (`pyproject.toml` `[tool.ruff.lint]`):** Enforces `select = ["E", "F", "W"]` (`ignore = ["E402", "E501"]`), including `F541` (no empty f-strings) and `W292` (trailing newline at EOF on every `.py` file).
+- **Mypy (`pyproject.toml` `[tool.mypy]`):** Enforces `warn_return_any = true` and `disallow_untyped_defs = true` across `scripts/database.py`, `scripts/db_migrate.py`, `scripts/export_tiles.py`, `tile_server`, and their transitive imports (`metrics_hansen.py`, `cost_surface.py`, `metrics.py`):
+  - Wrap `ee.Geometry.Rectangle(...)`, `ee.Image(...).clip(...)`, `.select(...)`, and `.filterDate(...)` return paths in `typing.cast(ee.Image / ee.Geometry, ...)` because `earthengine-api` `@_utils.accept_opt_prefix` decorators return `Any`.
+  - Guard `.getInfo()` results against `None` (`or {}` / `float(... or 0.0)`) before indexing or dividing.
+  - Pass integer literals (`maxPixels=1_000_000_000`) instead of `1e9` floats to `reduceRegion()`.
+  - Annotate all inner helper functions (e.g., `_dims(...) -> Tuple[...]`).
+
+---
+
+## Testing Checklist
 
 Before committing:
-- [ ] Backend starts: `.venv/bin/python -m webmap.backend.main`
-- [ ] Health check: `curl localhost:8000/health`
-- [ ] States load: `curl localhost:8000/api/states | jq '.features | length'`
-- [ ] Route works: POST `/api/route` with start/end in India
-- [ ] Frontend loads at `http://localhost:8000`
-- [ ] No console errors in browser DevTools
-- [ ] Notebook outputs cleared
-- [ ] No secrets committed (`.env`, credentials, GEE keys)
-
----
-
-## 📞 Contacts / References
-
-- **Synopsis:** `docs/synopsis.pdf` (project requirements)
-- **Hansen GFC paper:** Hansen et al. 2013, *Science*
-- **Dynamic World:** Brown et al. 2022, *Nature Scientific Data*
-- **GAUL boundaries:** FAO GeoNetwork
-- **Global Forest Watch:** https://www.globalforestwatch.org/ (design inspiration)
-
----
-
-## 🚢 Deployment Notes (Future)
-
-- **Backend:** Cloud Run (container) with service account for GEE
-- **Frontend:** Static hosting (Cloud Storage + CDN, or Vercel/Netlify)
-- **Database:** Cloud SQL (PostgreSQL + PostGIS)
-- **Tiles:** Pre-render to COG → Cloud Storage + Cloud CDN, or on-demand tile server
-- **Auth:** Service account for GEE; consider user OAuth for personalized features
+- [ ] Offline unit & API test suite passes: `python -m unittest discover -s tests -v`
+- [ ] CLI dry-run smoke checks pass:
+  - `python scripts/export_tiles.py --dry-run --layers all --year 2024`
+  - `python scripts/db_migrate.py --dry-run` (when `data/forestwatch.db` exists)
+- [ ] Lint & type checks pass (CI): `ruff check .` and `mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports`
+- [ ] Backend starts with `EE_PROJECT` set: `python -m webmap.backend.main`
+- [ ] Health check passes: `curl http://localhost:8000/health`
+- [ ] Route, C1 (`/api/change`), C2 (`/api/compliance`), and C3 (`/api/impact`) work in UI at `http://localhost:8000` with no console errors
+- [ ] Notebook outputs cleared before committing
+- [ ] No secrets committed (`.env`, service account JSON keys, hardcoded GEE project IDs)

@@ -39,7 +39,7 @@
   </header>
 
   <!-- Left Pane: Forest Metrics -->
-  <aside id="left-pane" class="pane" role="complementary" aria-label="Forest metrics">
+  <aside id="left-pane" class="pane hidden" role="complementary" aria-label="Forest metrics">
     <div class="pane-header">
       <h2 id="pane-title">Forest Metrics</h2>
       <button id="close-pane" class="pane-close" aria-label="Close metrics pane">
@@ -55,7 +55,25 @@
       <div id="search-results" class="search-results hidden" role="listbox"></div>
     </div>
     <div id="pane-content" class="pane-content">
-      <p class="placeholder">Click a state on the map to see forest metrics.</p>
+      <div id="metrics-body">
+        <p class="placeholder">Click a state on the map to see forest metrics.</p>
+      </div>
+      <section id="change-detection-panel" class="analysis-section hidden" aria-label="Change detection">
+        <div class="analysis-title">Change Detection</div>
+        <div class="year-inputs-row">
+          <div class="input-group compact">
+            <label for="change-year-before">Year Before</label>
+            <input type="number" id="change-year-before" min="2015" max="2023" value="2019">
+          </div>
+          <div class="input-group compact">
+            <label for="change-year-after">Year After</label>
+            <input type="number" id="change-year-after" min="2016" max="2024" value="2024">
+          </div>
+        </div>
+        <button type="button" id="detect-clearings-btn" class="btn btn-secondary btn-full">Detect Clearings &amp; Roads</button>
+        <div id="change-error" class="inline-error hidden" role="alert"></div>
+        <div id="change-results" class="assessment-results hidden" aria-live="polite"></div>
+      </section>
     </div>
   </aside>
 
@@ -160,6 +178,37 @@
         </div>
       </form>
       <div id="route-results" class="route-results hidden" aria-live="polite"></div>
+      <section id="route-assessment-panel" class="analysis-section hidden" aria-label="Impact and compliance assessment">
+        <div class="analysis-title">Impact &amp; Compliance Review</div>
+        <div class="input-group compact">
+          <label for="buffer-width-select">Corridor Buffer Width</label>
+          <div class="select-wrapper">
+            <select id="buffer-width-select">
+              <option value="500">500 m</option>
+              <option value="1000" selected>1,000 m (default)</option>
+              <option value="2000">2,000 m</option>
+            </select>
+            <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+        </div>
+        <div class="input-group compact">
+          <label for="approved-boundary-input">Approved Boundary GeoJSON (optional)</label>
+          <textarea id="approved-boundary-input" class="boundary-textarea" rows="3" placeholder="Paste Polygon / Feature GeoJSON, or leave empty for buffer fallback"></textarea>
+          <div class="file-input-row">
+            <label for="approved-boundary-file" class="btn btn-secondary btn-sm">Upload GeoJSON</label>
+            <input type="file" id="approved-boundary-file" accept=".json,.geojson,application/json,application/geo+json" class="sr-only">
+            <span id="approved-boundary-filename" class="input-hint">Buffer fallback if empty</span>
+          </div>
+          <div id="boundary-error" class="inline-error hidden" role="alert"></div>
+        </div>
+        <div class="assessment-actions">
+          <button type="button" id="assess-impact-compliance-btn" class="btn btn-primary btn-full">Assess Impact &amp; Compliance</button>
+          <button type="button" id="detect-corridor-clearings-btn" class="btn btn-secondary btn-full">Detect Clearings &amp; Roads (2019–2024)</button>
+        </div>
+        <div id="impact-results" class="assessment-results hidden" aria-live="polite"></div>
+        <div id="compliance-results" class="assessment-results hidden" aria-live="polite"></div>
+        <div id="route-change-results" class="assessment-results hidden" aria-live="polite"></div>
+      </section>
     </div>
   </aside>
 
@@ -191,6 +240,10 @@
             <input type="checkbox" id="layer-loss" data-layer="forestLoss">
             <span class="layer-label">Forest Loss (2024)</span>
           </label>
+          <label class="layer-toggle" id="layer-clearings-row">
+            <input type="checkbox" id="layer-clearings" data-layer="clearings">
+            <span class="layer-label">Detected Clearings (2019–2024)</span>
+          </label>
         </fieldset>
 
         <fieldset class="layer-group">
@@ -215,6 +268,10 @@
             <input type="checkbox" id="layer-direct-route" data-layer="routeDirect">
             <span class="layer-label">Direct Route</span>
           </label>
+          <label class="layer-toggle" id="layer-alt-route-row" hidden>
+            <input type="checkbox" id="layer-alt-route" data-layer="routeAlt">
+            <span class="layer-label">Alternative Routes</span>
+          </label>
         </fieldset>
 
         <div class="layer-info" id="layer-info">
@@ -226,10 +283,10 @@
 
   <!-- Toolbar (replaces FABs) -->
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Map tools">
-    <button id="toggle-route" class="tool-btn" aria-label="Open route tool" aria-expanded="false" title="Route Tool">
+    <button id="toggle-route" class="tool-btn" aria-label="Open route tool" aria-controls="route-tool" aria-expanded="false" title="Route Tool">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
     </button>
-    <button id="toggle-layers" class="tool-btn" aria-label="Open layer control" aria-expanded="false" title="Layer Control">
+    <button id="toggle-layers" class="tool-btn" aria-label="Open layer control" aria-controls="layer-tool" aria-expanded="false" title="Layer Control">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
     </button>
   </div>

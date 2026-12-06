@@ -17,6 +17,18 @@ venv/
 *.egg-info/
 dist/
 build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local AI agent harness
+.agents/
+.gravitas/
+
+# SQLite WAL/journal sidecars
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
 
 # Jupyter
 .ipynb_checkpoints/

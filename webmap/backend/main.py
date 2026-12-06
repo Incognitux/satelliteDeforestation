@@ -3,77 +3,392 @@ ForestWatch — FastAPI Backend
 Serves tile endpoints and API for the interactive map.
 """
 
-import os
+from __future__ import annotations
+
+import asyncio
+import gzip
 import json
-import ee
-import uuid
+import logging
+import math
+import os
+import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
-from fastapi import FastAPI, Query, HTTPException
-from fastapi.responses import JSONResponse, RedirectResponse, FileResponse
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-import uvicorn
+from contextlib import asynccontextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-# Import script modules
-import sys
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
-from metrics import compute_metrics_for_geometry, compute_forest_crossed_by_line
+import ee
+import requests
+import uvicorn
+from fastapi import FastAPI, HTTPException, Path, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from requests.adapters import HTTPAdapter
+
+# Ensure repo root (tile_server) and scripts/ are importable regardless of cwd
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+SCRIPTS_DIR = os.path.join(ROOT_DIR, "scripts")
+for _path in (ROOT_DIR, SCRIPTS_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from accuracy_assessment import evaluate_accuracy_metrics
+from change_detection import build_change_mask_image, detect_forest_change
+from compliance import check_boundary_compliance
+from cost_surface import create_composite_cost_surface, create_slope_cost_surface
+import database as db_module
+from database import (
+    get_all_states,
+    get_district_geometry,
+    get_district_metrics_map,
+    get_districts_for_state,
+    get_metrics as get_cached_metrics,
+    get_metrics_stats,
+    get_state_geometry,
+    upsert_districts_bulk,
+    upsert_metrics,
+    upsert_states_bulk,
+)
+from impact import assess_ecological_impact
+from metrics import compute_metrics_for_geometry
 from metrics_hansen import (
-    compute_metrics_hansen,
-    compute_forest_crossed_by_line_hansen,
-    export_cost_grid_for_routing,
-    export_cost_grid_geotiff_async,
-    check_export_task,
-    list_export_tasks,
-    create_composite_cost_surface_for_export,
-    get_forest_mask_year,
-    get_annual_loss_mask,
     DEFAULT_TREE_COVER_THRESHOLD,
     MIN_MAPPING_UNIT_HA,
-    PERSISTENCE_YEARS
+    PERSISTENCE_YEARS,
+    compute_forest_crossed_by_line_hansen,
+    compute_metrics_hansen,
+    export_cost_grid_for_routing,
+    get_annual_loss_mask,
+    get_forest_mask_year,
 )
-from cost_surface import create_forest_cost_surface, create_composite_cost_surface, INFRASTRUCTURE_WEIGHTS
-from route import compute_route_comparison, validate_points_in_india
-from route_local import (
-    compute_route_local,
-    compute_route_gee_hansen,
-    compute_route_from_geotiff,
-    compute_route_comparison_local,
-    RoutingConfig
+from route import (
+    compute_direct_route,
+    compute_route_comparison,
+    generate_alternative_routes_gee,
 )
-from database import get_metrics as get_cached_metrics, get_state_geometry, get_district_geometry, get_metrics_stats
+from route_local import RoutingConfig, compute_route_local
+from tile_server.cache import MapIdCache, default_tile_cache
+
+logger = logging.getLogger("forestwatch.backend")
 
 # ============================================
 # Configuration
 # ============================================
-EE_PROJECT = os.environ.get('EE_PROJECT', 'satellitedata-515017')
 INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]  # [west, south, east, north]
 INDIA_CENTER = [83.0, 22.0]  # [lon, lat]
 
 # Forest definition parameters (consistent with cost surface)
-TREE_COVER_THRESHOLD = 30
-# Corridor width for forest crossing calculation (meters) - wider to ensure pixel coverage at 30m scale
+TREE_COVER_THRESHOLD = DEFAULT_TREE_COVER_THRESHOLD
+# Corridor width for forest crossing calculation (meters)
 FOREST_CORRIDOR_WIDTH_M = 2000
 
-# Async job storage (in-memory for MVP; use Redis in production)
+# Security & bounds limits
+MAX_GEOJSON_BYTES = 500 * 1024  # 500 KB serialized limit
+MAX_JOBS = 500
+JOB_TTL_SECONDS = 3600
+
+_DEFAULT_CORS = "http://localhost:8000,http://127.0.0.1:8000"
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("FORESTWATCH_CORS_ORIGINS", _DEFAULT_CORS).split(",")
+    if origin.strip()
+]
+
+# Pooled HTTP session for server-side GEE tile fetching (never expose GEE tokens)
+_http_session = requests.Session()
+_http_adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+_http_session.mount("https://", _http_adapter)
+_http_session.mount("http://", _http_adapter)
+
+# ============================================
+# Lazy / Resilient Earth Engine Initialization
+# ============================================
+_ee_lock = threading.RLock()
+_ee_initialized = False
+
+
+def init_ee(raise_on_error: bool = True) -> bool:
+    """Initialize Earth Engine from EE_PROJECT env var without leaking secrets."""
+    global _ee_initialized
+    with _ee_lock:
+        if _ee_initialized:
+            return True
+        project = os.environ.get("EE_PROJECT", "").strip()
+        if not project:
+            msg = (
+                "EE_PROJECT environment variable is not set; "
+                "Earth Engine cannot be initialized."
+            )
+            logger.warning(msg)
+            if raise_on_error:
+                raise RuntimeError(msg)
+            return False
+        try:
+            ee.Initialize(project=project)
+            _ee_initialized = True
+            logger.info("Earth Engine initialized for configured project.")
+            return True
+        except Exception:
+            _ee_initialized = False
+            logger.exception("Earth Engine initialization failed.")
+            if raise_on_error:
+                raise RuntimeError("Earth Engine initialization failed.")
+            return False
+
+
+def ensure_ee_initialized() -> None:
+    """Lazily initialize Earth Engine when a GEE-backed operation is requested."""
+    if _ee_initialized:
+        return
+    init_ee(raise_on_error=True)
+
+
+def _require_ee() -> None:
+    """Ensure GEE is ready or raise sanitized HTTP 503."""
+    try:
+        ensure_ee_initialized()
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail="Earth Engine service is currently unavailable.",
+        )
+
+
+# ============================================
+# Thread-Safe Bounded Async Job Store
+# ============================================
+_jobs_lock = threading.RLock()
 jobs: Dict[str, Dict[str, Any]] = {}
 job_executor = ThreadPoolExecutor(max_workers=4)
 
-def run_metrics_job(job_id: str, geometry: Dict[str, Any], year_start: int, year_end: int):
-    """Background task to compute metrics (Dynamic World - legacy)."""
+
+def _prune_jobs_locked(now: Optional[float] = None) -> None:
+    """Evict expired (>3600s) and excess (>500) jobs while holding _jobs_lock."""
+    ts = time.time() if now is None else now
+    expired_ids = [
+        jid
+        for jid, info in jobs.items()
+        if (ts - float(info.get("created_at", 0.0))) >= JOB_TTL_SECONDS
+    ]
+    for jid in expired_ids:
+        jobs.pop(jid, None)
+
+    while len(jobs) >= MAX_JOBS:
+        oldest_id = min(jobs, key=lambda jid: float(jobs[jid].get("created_at", 0.0)))
+        jobs.pop(oldest_id, None)
+
+
+def _create_job(job_id: str, payload: Dict[str, Any]) -> None:
+    with _jobs_lock:
+        _prune_jobs_locked()
+        jobs[job_id] = {
+            "status": "pending",
+            "created_at": time.time(),
+            **payload,
+        }
+
+
+def _update_job(job_id: str, **updates: Any) -> None:
+    with _jobs_lock:
+        if job_id in jobs:
+            jobs[job_id].update(updates)
+
+
+def _get_job(job_id: str) -> Optional[Dict[str, Any]]:
+    with _jobs_lock:
+        _prune_jobs_locked()
+        job = jobs.get(job_id)
+        return dict(job) if job is not None else None
+
+
+# ============================================
+# Validation Helpers (Pure Python, No GEE)
+# ============================================
+_VALID_GEOJSON_GEOMETRY_TYPES = {
+    "Point",
+    "MultiPoint",
+    "LineString",
+    "MultiLineString",
+    "Polygon",
+    "MultiPolygon",
+    "GeometryCollection",
+}
+
+
+def _validate_lon_lat(pt: Any, label: str = "coordinate") -> List[float]:
+    """Validate a 2-element finite [lon, lat] pair inside India bounds."""
+    if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+        raise ValueError(f"{label} must be a 2-element [lon, lat] coordinate.")
+    lon_raw, lat_raw = pt[0], pt[1]
+    if isinstance(lon_raw, bool) or isinstance(lat_raw, bool):
+        raise ValueError(f"{label} coordinates must be numeric.")
     try:
-        jobs[job_id]['status'] = 'running'
+        lon = float(lon_raw)
+        lat = float(lat_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} coordinates must be numeric.") from exc
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        raise ValueError(f"{label} coordinates must be finite numbers.")
+    if (
+        lon < INDIA_BOUNDS[0]
+        or lon > INDIA_BOUNDS[2]
+        or lat < INDIA_BOUNDS[1]
+        or lat > INDIA_BOUNDS[3]
+    ):
+        raise ValueError(f"{label} must fall within India bounds {INDIA_BOUNDS}.")
+    return [lon, lat]
+
+
+def _iter_coord_tuples(coords: Any, depth: int = 0) -> Iterator[Any]:
+    """Yield [lon, lat] coordinate pairs from arbitrarily nested GeoJSON coordinate arrays."""
+    if depth > 6:
+        raise ValueError("GeoJSON coordinate nesting exceeds maximum depth.")
+    if not isinstance(coords, (list, tuple)):
+        raise ValueError("GeoJSON coordinates must be arrays.")
+    if not coords:
+        return
+    first = coords[0]
+    if isinstance(first, (int, float)) and not isinstance(first, bool):
+        if len(coords) < 2:
+            raise ValueError("GeoJSON coordinate position must have at least [lon, lat].")
+        yield coords[:2]
+    else:
+        for item in coords:
+            yield from _iter_coord_tuples(item, depth + 1)
+
+
+def _iter_geojson_coords(geojson: Any) -> Iterator[Any]:
+    """Traverse a GeoJSON Geometry, Feature, or FeatureCollection yielding [lon, lat] pairs."""
+    if not isinstance(geojson, dict):
+        raise ValueError("GeoJSON payload must be a JSON object.")
+    gtype = geojson.get("type")
+    if gtype == "Feature":
+        geom = geojson.get("geometry")
+        if not isinstance(geom, dict):
+            raise ValueError("GeoJSON Feature must contain a geometry object.")
+        yield from _iter_geojson_coords(geom)
+    elif gtype == "FeatureCollection":
+        features = geojson.get("features")
+        if not isinstance(features, list) or not features:
+            raise ValueError("GeoJSON FeatureCollection must contain at least one feature.")
+        for feat in features:
+            yield from _iter_geojson_coords(feat)
+    elif gtype == "GeometryCollection":
+        geoms = geojson.get("geometries")
+        if not isinstance(geoms, list) or not geoms:
+            raise ValueError("GeoJSON GeometryCollection must contain at least one geometry.")
+        for geom in geoms:
+            yield from _iter_geojson_coords(geom)
+    elif gtype in _VALID_GEOJSON_GEOMETRY_TYPES:
+        if "coordinates" not in geojson:
+            raise ValueError(f"GeoJSON {gtype} must contain 'coordinates'.")
+        yield from _iter_coord_tuples(geojson["coordinates"])
+    else:
+        raise ValueError("Unsupported or missing GeoJSON type.")
+
+
+def _check_serialized_size(obj: Any, label: str = "GeoJSON") -> None:
+    """Reject serialized JSON payloads exceeding MAX_GEOJSON_BYTES (500 KB)."""
+    serialized = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    if len(serialized) > MAX_GEOJSON_BYTES:
+        raise ValueError(
+            f"{label} payload exceeds maximum allowed size ({MAX_GEOJSON_BYTES} bytes)."
+        )
+
+
+def _validate_geojson_in_india(geojson: Any, label: str = "geometry") -> Dict[str, Any]:
+    """Validate serialized size, GeoJSON structure, and India bounds without GEE calls."""
+    if not isinstance(geojson, dict):
+        raise ValueError(f"{label} must be a GeoJSON object.")
+    _check_serialized_size(geojson, label=label)
+    coord_count = 0
+    for pair in _iter_geojson_coords(geojson):
+        _validate_lon_lat(pair, label=label)
+        coord_count += 1
+    if coord_count == 0:
+        raise ValueError(f"{label} must contain at least one coordinate.")
+    return geojson
+
+
+def _unwrap_geojson_geometry(geojson: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract Geometry dict when wrapped in a GeoJSON Feature."""
+    if geojson.get("type") == "Feature":
+        return geojson["geometry"]
+    return geojson
+
+
+# ============================================
+# Background Metrics Job Runners
+# ============================================
+def _persist_named_metrics(
+    region_type: Optional[str],
+    region_name: Optional[str],
+    state_name: Optional[str],
+    year_start: int,
+    year_end: int,
+    metrics: Dict[str, Any],
+    method: str,
+    tree_cover_threshold: int,
+) -> None:
+    if not (region_type and region_name):
+        return
+    default_scale = 30 if method == "hansen_gfc" else 10
+    upsert_metrics(
+        region_type=region_type,
+        region_name=region_name,
+        year_start=year_start,
+        year_end=year_end,
+        scale_used=int(metrics.get("scaleUsed", default_scale)),
+        metrics=metrics,
+        state_name=state_name,
+        method=method,
+        tree_cover_threshold=tree_cover_threshold,
+    )
+    if region_type == "district":
+        _invalidate_districts_payload_cache(state_name)
+    elif region_type == "state":
+        _invalidate_states_payload_cache()
+
+
+def run_metrics_job(
+    job_id: str,
+    geometry: Dict[str, Any],
+    year_start: int,
+    year_end: int,
+    region_type: Optional[str] = None,
+    region_name: Optional[str] = None,
+    state_name: Optional[str] = None,
+    tree_cover_threshold: int = TREE_COVER_THRESHOLD,
+) -> None:
+    """Background task to compute metrics (Dynamic World)."""
+    try:
+        _update_job(job_id, status="running")
+        ensure_ee_initialized()
         ee_geom = ee.Geometry(geometry)
         metrics = compute_metrics_for_geometry(ee_geom, year_start, year_end)
-        jobs[job_id]['status'] = 'completed'
-        jobs[job_id]['result'] = metrics
-    except Exception as e:
-        jobs[job_id]['status'] = 'failed'
-        jobs[job_id]['error'] = str(e)
+        _persist_named_metrics(
+            region_type=region_type,
+            region_name=region_name,
+            state_name=state_name,
+            year_start=year_start,
+            year_end=year_end,
+            metrics=metrics,
+            method="dynamic_world",
+            tree_cover_threshold=tree_cover_threshold,
+        )
+        _update_job(job_id, status="completed", result=metrics)
+    except Exception:
+        logger.exception("Dynamic World metrics job %s failed", job_id)
+        _update_job(
+            job_id,
+            status="failed",
+            error="Metrics computation failed. Please try again.",
+        )
 
 
 def run_metrics_job_hansen(
@@ -83,11 +398,15 @@ def run_metrics_job_hansen(
     year_end: int,
     tree_cover_threshold: int = DEFAULT_TREE_COVER_THRESHOLD,
     min_mapping_unit_ha: float = MIN_MAPPING_UNIT_HA,
-    persistence_years: int = PERSISTENCE_YEARS
-):
+    persistence_years: int = PERSISTENCE_YEARS,
+    region_type: Optional[str] = None,
+    region_name: Optional[str] = None,
+    state_name: Optional[str] = None,
+) -> None:
     """Background task to compute metrics using Hansen GFC."""
     try:
-        jobs[job_id]['status'] = 'running'
+        _update_job(job_id, status="running")
+        ensure_ee_initialized()
         ee_geom = ee.Geometry(geometry)
         metrics = compute_metrics_hansen(
             ee_geom,
@@ -95,254 +414,830 @@ def run_metrics_job_hansen(
             year_end=year_end,
             tree_cover_threshold=tree_cover_threshold,
             min_mapping_unit_ha=min_mapping_unit_ha,
-            persistence_years=persistence_years
+            persistence_years=persistence_years,
         )
-        jobs[job_id]['status'] = 'completed'
-        jobs[job_id]['result'] = metrics
-    except Exception as e:
-        jobs[job_id]['status'] = 'failed'
-        jobs[job_id]['error'] = str(e)
+        _persist_named_metrics(
+            region_type=region_type,
+            region_name=region_name,
+            state_name=state_name,
+            year_start=year_start,
+            year_end=year_end,
+            metrics=metrics,
+            method="hansen_gfc",
+            tree_cover_threshold=tree_cover_threshold,
+        )
+        _update_job(job_id, status="completed", result=metrics)
+    except Exception:
+        logger.exception("Hansen metrics job %s failed", job_id)
+        _update_job(
+            job_id,
+            status="failed",
+            error="Metrics computation failed. Please try again.",
+        )
 
-# Initialize Earth Engine
-def init_ee():
+
+# ============================================
+# FastAPI App, Lifespan & Middleware
+# ============================================
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(init_ee, False)
     try:
-        ee.Initialize(project=EE_PROJECT)
-        print(f"Earth Engine initialized with project: {EE_PROJECT}")
-    except Exception as e:
-        print(f"EE Initialization failed: {e}")
-        raise
+        yield
+    finally:
+        _http_session.close()
+        job_executor.shutdown(wait=False)
 
-init_ee()
 
-# ============================================
-# FastAPI App
-# ============================================
 app = FastAPI(
     title="ForestWatch API",
     description="Backend for India forest cover monitoring and eco-friendly routing",
-    version="0.1.0"
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
-# CORS for local development
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next: Callable[[Request], Any]) -> Response:
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
 
 # ============================================
 # Pydantic Models
 # ============================================
 class RouteRequest(BaseModel):
-    start: List[float]  # [lon, lat]
-    end: List[float]    # [lon, lat]
-    infrastructure_type: Optional[str] = "road"  # "road" | "rail" | "pipeline" | "transmission"
-    use_local_routing: Optional[bool] = True  # Use local Dijkstra vs GEE detour
-    buffer_km: Optional[float] = None  # Adaptive corridor buffer (km) if omitted
+    start: List[float]
+    end: List[float]
+    infrastructure_type: str = "road"
+    use_local_routing: bool = True
 
-class RouteExportRequest(BaseModel):
-    """Request to export cost grid as GeoTIFF for wide-corridor routing."""
-    start: List[float]  # [lon, lat]
-    end: List[float]    # [lon, lat]
-    infrastructure_type: Optional[str] = "road"
-    buffer_km: Optional[float] = 20  # Wide buffer for true least-cost path (10-20km)
-    routing_scale: Optional[int] = 100  # Resolution in meters
-    include_protected: Optional[bool] = True
-    include_corridors: Optional[bool] = True
-    include_rivers: Optional[bool] = False
-    include_slope: Optional[bool] = True
-    tree_cover_threshold: Optional[int] = DEFAULT_TREE_COVER_THRESHOLD
-    year: Optional[int] = 2024
+    @field_validator("start")
+    @classmethod
+    def validate_start(cls, v: List[float]) -> List[float]:
+        return _validate_lon_lat(v, label="start")
 
-class RouteFromGeoTIFFRequest(BaseModel):
-    """Request to compute route from pre-exported GeoTIFF."""
-    start: List[float]  # [lon, lat]
-    end: List[float]    # [lon, lat]
-    infrastructure_type: Optional[str] = "road"
-    cost_tiff_path: str  # Path to GeoTIFF on server
-    barrier_tiff_path: Optional[str] = None  # Optional barrier mask
-    corridor_width_m: Optional[float] = 2000  # For forest crossing calculation
-    year: Optional[int] = 2024
+    @field_validator("end")
+    @classmethod
+    def validate_end(cls, v: List[float]) -> List[float]:
+        return _validate_lon_lat(v, label="end")
+
+    @field_validator("infrastructure_type")
+    @classmethod
+    def normalize_infrastructure_type(cls, v: str) -> str:
+        norm = (v or "").strip().lower()
+        if norm == "road":
+            return "road"
+        if norm in ("rail", "railway"):
+            return "rail"
+        raise ValueError("infrastructure_type must be 'road', 'rail', or 'railway'.")
+
 
 class MetricsRequest(BaseModel):
-    geometry: Dict[str, Any]  # GeoJSON geometry
+    geometry: Optional[Dict[str, Any]] = None
     year_start: int = 2015
     year_end: int = 2024
-    # Optional: if provided, check database cache first
-    region_type: Optional[str] = None  # "state" | "district"
+    region_type: Optional[str] = None
     region_name: Optional[str] = None
-    state_name: Optional[str] = None  # for districts
-    # Hansen-specific parameters
-    tree_cover_threshold: Optional[int] = DEFAULT_TREE_COVER_THRESHOLD
-    min_mapping_unit_ha: Optional[float] = MIN_MAPPING_UNIT_HA
-    persistence_years: Optional[int] = PERSISTENCE_YEARS
-    use_hansen: Optional[bool] = True  # Use Hansen GFC vs Dynamic World
+    state_name: Optional[str] = None
+    tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
+    min_mapping_unit_ha: float = Field(default=MIN_MAPPING_UNIT_HA, ge=0.09, le=100.0)
+    persistence_years: int = Field(default=PERSISTENCE_YEARS, ge=0, le=10)
+    use_hansen: bool = True
+
+    @field_validator("geometry")
+    @classmethod
+    def validate_geometry(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is None:
+            return None
+        return _validate_geojson_in_india(v, label="geometry")
+
+    @field_validator("region_type")
+    @classmethod
+    def validate_region_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        norm = v.strip().lower()
+        if norm not in ("state", "district"):
+            raise ValueError("region_type must be 'state' or 'district'.")
+        return norm
+
+    @model_validator(mode="after")
+    def validate_years_and_target(self) -> "MetricsRequest":
+        if self.geometry is None and not (self.region_type and self.region_name):
+            raise ValueError("Either geometry or region_type + region_name must be provided.")
+        if self.use_hansen:
+            self.year_start = max(2000, min(int(self.year_start), 2024))
+            self.year_end = max(2000, min(int(self.year_end), 2024))
+        else:
+            self.year_start = max(2015, min(int(self.year_start), 2025))
+            self.year_end = max(2015, min(int(self.year_end), 2025))
+        if self.year_start > self.year_end:
+            raise ValueError("year_start must be <= year_end.")
+        return self
+
+
+class ChangeRequest(BaseModel):
+    geometry: Dict[str, Any]
+    year_before: int = Field(default=2019, ge=2015, le=2023)
+    year_after: int = Field(default=2024, ge=2016, le=2024)
+    tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
+    ndvi_drop_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    scale: int = Field(default=30, ge=10, le=500)
+    max_features: int = Field(default=50, ge=1, le=200)
+
+    @field_validator("geometry")
+    @classmethod
+    def validate_geometry(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_geojson_in_india(v, label="geometry")
+
+    @model_validator(mode="after")
+    def validate_year_order(self) -> "ChangeRequest":
+        if self.year_before >= self.year_after:
+            raise ValueError("year_before must be strictly less than year_after.")
+        return self
+
+
+class ComplianceRequest(BaseModel):
+    alignment_or_aoi: Dict[str, Any]
+    approved_boundary: Optional[Dict[str, Any]] = None
+    clearings_geometry: Optional[Dict[str, Any]] = None
+    analysis_geometry: Optional[Dict[str, Any]] = None
+    buffer_width_m: float = Field(default=1000.0, gt=0.0, le=50000.0)
+    year_before: int = Field(default=2019, ge=2015, le=2023)
+    year_after: int = Field(default=2024, ge=2016, le=2024)
+    tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
+    ndvi_drop_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    scale: int = Field(default=30, ge=10, le=500)
+
+    @field_validator("alignment_or_aoi")
+    @classmethod
+    def validate_alignment(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_geojson_in_india(v, label="alignment_or_aoi")
+
+    @field_validator("approved_boundary")
+    @classmethod
+    def validate_approved_boundary(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is None:
+            return None
+        return _validate_geojson_in_india(v, label="approved_boundary")
+
+    @field_validator("clearings_geometry")
+    @classmethod
+    def validate_clearings_geometry(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is None:
+            return None
+        return _validate_geojson_in_india(v, label="clearings_geometry")
+
+    @field_validator("analysis_geometry")
+    @classmethod
+    def validate_analysis_geometry(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is None:
+            return None
+        return _validate_geojson_in_india(v, label="analysis_geometry")
+
+    @model_validator(mode="after")
+    def validate_year_order(self) -> "ComplianceRequest":
+        if self.year_before >= self.year_after:
+            raise ValueError("year_before must be strictly less than year_after.")
+        return self
+
+
+class ImpactRequest(BaseModel):
+    aoi_geometry: Optional[Dict[str, Any]] = None
+    route_coords: Optional[List[List[float]]] = None
+    year_before: int = Field(default=2019, ge=2000, le=2023)
+    year_after: int = Field(default=2024, ge=2001, le=2024)
+    corridor_width_m: float = Field(default=1000.0, gt=0.0, le=50000.0)
+    tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
+    scale: int = Field(default=30, ge=10, le=500)
+
+    @field_validator("aoi_geometry")
+    @classmethod
+    def validate_aoi(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is None:
+            return None
+        return _validate_geojson_in_india(v, label="aoi_geometry")
+
+    @field_validator("route_coords")
+    @classmethod
+    def validate_route_coords(
+        cls, v: Optional[List[List[float]]]
+    ) -> Optional[List[List[float]]]:
+        if v is None:
+            return None
+        if len(v) < 2:
+            raise ValueError("route_coords must contain at least 2 [lon, lat] points.")
+        return [_validate_lon_lat(pt, label="route_coords") for pt in v]
+
+    @model_validator(mode="after")
+    def validate_inputs(self) -> "ImpactRequest":
+        if self.aoi_geometry is None and self.route_coords is None:
+            raise ValueError("Either aoi_geometry or route_coords must be provided.")
+        if self.year_before >= self.year_after:
+            raise ValueError("year_before must be strictly less than year_after.")
+        return self
+
+
+class AccuracyRequest(BaseModel):
+    reference_samples: Any = None
+    predicted_labels: Optional[List[Any]] = None
+    year: int = Field(default=2024, ge=2000, le=2024)
+    tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
+    label_property: str = Field(default="label", min_length=1, max_length=64)
+    labels: Optional[List[Any]] = None
+    scale: int = Field(default=30, ge=10, le=500)
+
+    @field_validator("reference_samples")
+    @classmethod
+    def validate_reference_samples(cls, v: Any) -> Any:
+        if v is None:
+            return None
+        _check_serialized_size(v, label="reference_samples")
+        if isinstance(v, dict) and v.get("features"):
+            _validate_geojson_in_india(v, label="reference_samples")
+        elif isinstance(v, list):
+            for idx, item in enumerate(v):
+                if isinstance(item, dict):
+                    if "geometry" in item and item["geometry"] is not None:
+                        _validate_geojson_in_india(item["geometry"], label=f"sample[{idx}]")
+                    elif "lon" in item and "lat" in item:
+                        _validate_lon_lat([item["lon"], item["lat"]], label=f"sample[{idx}]")
+        return v
+
 
 # ============================================
-# GEE Helper Functions
+# Synchronous Helper Pipelines (run via to_thread)
 # ============================================
-def get_india_geometry():
-    """Returns India boundary as EE Geometry."""
-    return ee.Geometry.Rectangle(INDIA_BOUNDS)
+_states_json_lock = threading.RLock()
+_states_json_bytes: Optional[bytes] = None
+_states_gzip_bytes: Optional[bytes] = None
+_states_json_count: int = 0
+_states_json_db_path: Optional[str] = None
 
-def get_dynamic_world_forest(year: int) -> ee.Image:
-    """
-    Get forest cover mask from Dynamic World for a given year.
-    Dynamic World class 1 = trees (forest).
-    """
-    start = f"{year}-01-01"
-    end = f"{year}-12-31"
+_districts_payload_lock = threading.RLock()
+_districts_payload_cache: Dict[Tuple[str, str], Tuple[bytes, bytes, int]] = {}
 
-    dw = (ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
-          .filterBounds(get_india_geometry())
-          .filterDate(start, end)
-          .mode())
 
-    # Class 1 = trees
-    forest = dw.select('label').eq(1).rename(f'forest_{year}')
-    return forest
+def _invalidate_states_payload_cache() -> None:
+    global _states_json_bytes, _states_gzip_bytes, _states_json_count, _states_json_db_path
+    with _states_json_lock:
+        _states_json_bytes = None
+        _states_gzip_bytes = None
+        _states_json_count = 0
+        _states_json_db_path = None
+
+
+def _invalidate_districts_payload_cache(state_name: Optional[str] = None) -> None:
+    with _districts_payload_lock:
+        if state_name is None:
+            _districts_payload_cache.clear()
+        else:
+            keys = [k for k in _districts_payload_cache if k[1] == state_name]
+            for k in keys:
+                _districts_payload_cache.pop(k, None)
+
+
+def _load_states_geojson_payloads_sync() -> Tuple[bytes, bytes]:
+    global _states_json_bytes, _states_gzip_bytes, _states_json_count, _states_json_db_path
+    db_path = db_module.DB_PATH
+    rows = get_all_states()
+    if rows:
+        with _states_json_lock:
+            if (
+                _states_json_bytes is not None
+                and _states_gzip_bytes is not None
+                and _states_json_count == len(rows)
+                and _states_json_db_path == db_path
+            ):
+                return _states_json_bytes, _states_gzip_bytes
+        features = [
+            {
+                "type": "Feature",
+                "geometry": (
+                    json.loads(row["geometry"])
+                    if isinstance(row["geometry"], str)
+                    else row["geometry"]
+                ),
+                "properties": {
+                    "ADM1_NAME": row["name"],
+                    "ADM1_CODE": row.get("code") or "",
+                },
+            }
+            for row in rows
+        ]
+        payload_bytes = json.dumps(
+            {"type": "FeatureCollection", "features": features},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        gz_bytes = gzip.compress(payload_bytes, compresslevel=6)
+        with _states_json_lock:
+            _states_json_bytes = payload_bytes
+            _states_gzip_bytes = gz_bytes
+            _states_json_count = len(rows)
+            _states_json_db_path = db_path
+        return payload_bytes, gz_bytes
+
+    _require_ee()
+    gaul = ee.FeatureCollection("FAO/GAUL/2025/level1")
+    india_states = gaul.filter(ee.Filter.eq("GAUL0_NAME", "India"))
+    geojson = india_states.getInfo() or {}
+    features = geojson.get("features", [])
+
+    bulk_rows: List[Dict[str, Any]] = []
+    clean_features: List[Dict[str, Any]] = []
+    for feature in features:
+        props = feature.get("properties") or {}
+        name = props.get("GAUL1_NAME", "Unknown")
+        code = str(props.get("GAUL1_CODE", ""))
+        geom = feature.get("geometry")
+        if geom:
+            bulk_rows.append({"name": name, "code": code, "geometry": geom})
+        clean_features.append(
+            {
+                "type": "Feature",
+                "geometry": geom,
+                "properties": {
+                    "ADM1_NAME": name,
+                    "ADM1_CODE": code,
+                },
+            }
+        )
+
+    if bulk_rows:
+        upsert_states_bulk(bulk_rows)
+
+    payload_bytes = json.dumps(
+        {"type": "FeatureCollection", "features": clean_features},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(payload_bytes, compresslevel=6)
+    with _states_json_lock:
+        _states_json_bytes = payload_bytes
+        _states_gzip_bytes = gz_bytes
+        _states_json_count = len(bulk_rows)
+        _states_json_db_path = db_path
+    return payload_bytes, gz_bytes
+
+
+def _load_states_geojson_bytes_sync() -> bytes:
+    raw_bytes, _ = _load_states_geojson_payloads_sync()
+    return raw_bytes
+
+
+def _load_districts_geojson_payloads_sync(state: str) -> Tuple[bytes, bytes]:
+    db_path = db_module.DB_PATH
+    cache_key = (db_path, state)
+    rows = get_districts_for_state(state)
+
+    if rows:
+        with _districts_payload_lock:
+            cached_entry = _districts_payload_cache.get(cache_key)
+            if cached_entry is not None and cached_entry[2] == len(rows):
+                return cached_entry[0], cached_entry[1]
+
+    if not rows:
+        _require_ee()
+        gaul = ee.FeatureCollection("FAO/GAUL/2025/level2")
+        state_districts = gaul.filter(ee.Filter.eq("GAUL0_NAME", "India")).filter(
+            ee.Filter.eq("GAUL1_NAME", state)
+        )
+        geojson = state_districts.getInfo() or {}
+        gee_features = geojson.get("features", [])
+        if not gee_features:
+            raise HTTPException(status_code=404, detail=f"No districts found for state: {state}")
+
+        bulk_rows: List[Dict[str, Any]] = []
+        for feature in gee_features:
+            props = feature.get("properties") or {}
+            d_name = props.get("GAUL2_NAME", "Unknown")
+            d_code = str(props.get("GAUL2_CODE", ""))
+            geom = feature.get("geometry")
+            if geom:
+                bulk_rows.append(
+                    {
+                        "state_name": state,
+                        "name": d_name,
+                        "code": d_code,
+                        "geometry": geom,
+                    }
+                )
+        if bulk_rows:
+            upsert_districts_bulk(bulk_rows)
+            rows = get_districts_for_state(state)
+            if not rows:
+                rows = bulk_rows
+
+    metrics_by_district = get_district_metrics_map(
+        state_name=state,
+        year_start=2015,
+        year_end=2024,
+        preferred_method="hansen_gfc",
+        tree_cover_threshold=TREE_COVER_THRESHOLD,
+    )
+
+    features: List[Dict[str, Any]] = []
+    for row in rows:
+        d_name = row["name"]
+        props: Dict[str, Any] = {
+            "ADM2_NAME": d_name,
+            "ADM1_NAME": state,
+            "ADM2_CODE": row.get("code") or "",
+        }
+        cached_metrics = metrics_by_district.get(d_name)
+        if cached_metrics is not None:
+            if cached_metrics.get("forestAreaHa") is not None:
+                props["forestAreaHa"] = cached_metrics["forestAreaHa"]
+            if cached_metrics.get("forestCoverPct") is not None:
+                props["forestCoverPct"] = cached_metrics["forestCoverPct"]
+
+        geom = row["geometry"]
+        if isinstance(geom, str):
+            geom = json.loads(geom)
+
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": geom,
+                "properties": props,
+            }
+        )
+
+    payload_bytes = json.dumps(
+        {"type": "FeatureCollection", "features": features},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(payload_bytes, compresslevel=6)
+    with _districts_payload_lock:
+        _districts_payload_cache[cache_key] = (payload_bytes, gz_bytes, len(rows))
+    return payload_bytes, gz_bytes
+
+
+def _load_districts_geojson_sync(state: str) -> Dict[str, Any]:
+    raw_bytes, _ = _load_districts_geojson_payloads_sync(state)
+    return json.loads(raw_bytes.decode("utf-8"))
+
+
+def _compute_route_sync(request: RouteRequest) -> Dict[str, Any]:
+    _require_ee()
+    direct = compute_direct_route(request.start, request.end)
+    distance_km = float(direct["distanceKm"])
+    use_local = bool(request.use_local_routing) and distance_km < 100.0
+
+    if use_local:
+        cost_grid_data = export_cost_grid_for_routing(
+            start=request.start,
+            end=request.end,
+            buffer_km=2,
+            year=2024,
+            tree_cover_threshold=TREE_COVER_THRESHOLD,
+            infrastructure_type=request.infrastructure_type,
+            routing_scale=100,
+        )
+
+        config = RoutingConfig(
+            resolution_m=100,
+            max_gradient_deg=30.0 if request.infrastructure_type == "road" else 2.0,
+            corridor_width_m=60.0 if request.infrastructure_type == "road" else 30.0,
+            enforce_max_gradient=True,
+            use_astar=True,
+        )
+
+        local_result = compute_route_local(cost_grid_data, config, include_alternatives=True)
+        local_method = local_result.get("method", "local_dijkstra")
+        if local_result.get("fallback_reason"):
+            logger.warning(
+                "Local routing fallback triggered: %s",
+                local_result["fallback_reason"],
+            )
+
+        direct_forest_ha = compute_forest_crossed_by_line_hansen(
+            direct["geometry"]["coordinates"],
+            FOREST_CORRIDOR_WIDTH_M,
+            2024,
+            TREE_COVER_THRESHOLD,
+        )
+        eco_forest_ha = compute_forest_crossed_by_line_hansen(
+            local_result["geometry"]["coordinates"],
+            FOREST_CORRIDOR_WIDTH_M,
+            2024,
+            TREE_COVER_THRESHOLD,
+        )
+
+        direct_dist = float(direct["distanceKm"])
+        eco_dist = float(local_result["distanceKm"])
+        direct_impact = direct_forest_ha / direct_dist if direct_dist > 0 else 0.0
+        eco_impact = eco_forest_ha / eco_dist if eco_dist > 0 else 0.0
+        savings_percent = (
+            ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100.0)
+            if direct_forest_ha > 0
+            else 0.0
+        )
+
+        alt_routes: List[Dict[str, Any]] = []
+        for alt in local_result.get("alternativeRoutes", []):
+            alt_coords = alt["geometry"]["coordinates"]
+            alt_dist = float(alt.get("distanceKm") or 0.0)
+            alt_forest_ha = compute_forest_crossed_by_line_hansen(
+                alt_coords,
+                FOREST_CORRIDOR_WIDTH_M,
+                2024,
+                TREE_COVER_THRESHOLD,
+            )
+            alt_impact = alt_forest_ha / alt_dist if alt_dist > 0 else 0.0
+            alt_entry = dict(alt)
+            alt_entry["forestCrossedHa"] = round(alt_forest_ha, 2)
+            alt_entry["impactScore"] = round(alt_impact, 3)
+            alt_routes.append(alt_entry)
+
+        payload: Dict[str, Any] = {
+            "ecoRoute": {
+                "geometry": local_result["geometry"],
+                "distanceKm": local_result["distanceKm"],
+                "forestCrossedHa": round(eco_forest_ha, 2),
+                "impactScore": round(eco_impact, 3),
+            },
+            "alternativeRoutes": alt_routes,
+            "directRoute": {
+                "geometry": direct["geometry"],
+                "distanceKm": direct["distanceKm"],
+                "forestCrossedHa": round(direct_forest_ha, 2),
+                "impactScore": round(direct_impact, 3),
+            },
+            "comparison": {
+                "eco": {
+                    "distanceKm": local_result["distanceKm"],
+                    "forestCrossedHa": round(eco_forest_ha, 2),
+                    "impactScore": round(eco_impact, 3),
+                },
+                "direct": {
+                    "distanceKm": direct["distanceKm"],
+                    "forestCrossedHa": round(direct_forest_ha, 2),
+                    "impactScore": round(direct_impact, 3),
+                },
+                "savings": {
+                    "forestHa": round(direct_forest_ha - eco_forest_ha, 2),
+                    "percentReduction": round(savings_percent, 1),
+                },
+            },
+            "method": local_method,
+        }
+        if local_method == "local_dijkstra_fallback":
+            payload["fallback_reason"] = "Local path solver fell back to direct alignment."
+        return payload
+
+    result = generate_alternative_routes_gee(
+        start=request.start,
+        end=request.end,
+        corridor_width_m=FOREST_CORRIDOR_WIDTH_M,
+        year=2024,
+        infrastructure_type=request.infrastructure_type,
+        tree_cover_threshold=TREE_COVER_THRESHOLD,
+    )
+    result["method"] = "gee_detour_hansen"
+    return result
+
+
+def _compute_route_with_fallback_sync(request: RouteRequest) -> Dict[str, Any]:
+    try:
+        return _compute_route_sync(request)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Primary route computation failed; attempting GEE detour fallback.")
+        try:
+            _require_ee()
+            result = compute_route_comparison(
+                start=request.start,
+                end=request.end,
+                corridor_width_m=1000,
+                year=2024,
+                cost_weights=None,
+                infrastructure_type=request.infrastructure_type,
+            )
+            result.setdefault("alternativeRoutes", [])
+            result["method"] = "gee_detour_fallback"
+            result["fallback_reason"] = "Primary routing fell back to GEE detour comparison."
+            return result
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("Fallback route computation also failed.")
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to generate route. Please try again.",
+            )
+
+
+def _fetch_tile_png_sync(
+    layer: str,
+    z: int,
+    x: int,
+    y: int,
+    image_factory: Callable[[], ee.Image],
+    vis_params: Dict[str, Any],
+    **cache_params: Any,
+) -> bytes:
+    """Fetch PNG tile bytes via MapIdCache (45m TTL) + TileByteCache + pooled requests.Session."""
+    def _load_tile_bytes() -> bytes:
+        _require_ee()
+        map_info = default_tile_cache.get_or_set_map_id(
+            layer,
+            factory=lambda: image_factory().getMapId(vis_params),
+            **cache_params,
+        )
+        tile_url = MapIdCache.format_tile_url(map_info, z, x, y)
+        resp = _http_session.get(tile_url, timeout=15)
+        if resp.status_code in (401, 403):
+            default_tile_cache.map_ids.invalidate_layer(layer, **cache_params)
+            map_info = default_tile_cache.get_or_set_map_id(
+                layer,
+                factory=lambda: image_factory().getMapId(vis_params),
+                **cache_params,
+            )
+            tile_url = MapIdCache.format_tile_url(map_info, z, x, y)
+            resp = _http_session.get(tile_url, timeout=15)
+        resp.raise_for_status()
+        return resp.content
+
+    return default_tile_cache.get_or_set_tile(
+        layer,
+        z,
+        x,
+        y,
+        factory=_load_tile_bytes,
+        **cache_params,
+    )
+
+
+def _validate_tile_xyz(z: int, x: int, y: int) -> None:
+    limit = 1 << z
+    if x < 0 or x >= limit or y < 0 or y >= limit:
+        raise HTTPException(
+            status_code=400,
+            detail="Tile coordinates are out of range for the requested zoom level.",
+        )
+
 
 # ============================================
 # API Endpoints
 # ============================================
-
 @app.get("/health")
-async def health_check():
+async def health_check() -> Dict[str, Any]:
     """Health check endpoint."""
-    return {"status": "ok", "service": "ForestWatch API"}
+    return {
+        "status": "ok",
+        "service": "ForestWatch API",
+        "ee_initialized": _ee_initialized,
+    }
+
 
 @app.get("/api/cache/stats")
-async def get_cache_stats():
-    """Get database cache statistics."""
+async def get_cache_stats() -> JSONResponse:
+    """Get database and tile cache statistics."""
     try:
-        stats = get_metrics_stats()
-        return JSONResponse(content=stats)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get cache stats: {str(e)}")
+        db_stats = await asyncio.to_thread(get_metrics_stats)
+        payload = {
+            **db_stats,
+            "tileCache": default_tile_cache.stats(),
+        }
+        return JSONResponse(content=payload)
+    except Exception:
+        logger.exception("Failed to get cache stats")
+        raise HTTPException(status_code=500, detail="Failed to retrieve cache statistics.")
+
 
 @app.get("/api/states")
-async def get_states():
-    """
-    Return Indian state boundaries (GAUL 2025 Level 1 + custom) as GeoJSON.
-    """
+async def get_states(request: Request) -> Response:
+    """Return Indian state boundaries (DB-cached first, GAUL 2025 Level 1 fallback)."""
     try:
-        # GAUL 2025 Level 1 - states (latest version)
-        gaul = ee.FeatureCollection('FAO/GAUL/2025/level1')
-
-        # Filter to India (GAUL0_NAME = 'India')
-        india_states = gaul.filter(ee.Filter.eq('GAUL0_NAME', 'India'))
-
-        # Convert to GeoJSON
-        geojson = india_states.getInfo()
-
-        # Extract only features - strip GEE metadata (columns, version, id, properties)
-        features = geojson.get('features', [])
-
-        # Simplify properties (GAUL 2025 uses GAUL1_NAME for states)
-        for feature in features:
-            props = feature['properties']
-            feature['properties'] = {
-                'ADM1_NAME': props.get('GAUL1_NAME', 'Unknown'),
-                'ADM1_CODE': props.get('GAUL1_CODE', '')
-            }
-
-        # Return clean GeoJSON FeatureCollection
-        clean_geojson = {
-            'type': 'FeatureCollection',
-            'features': features
-        }
-        return JSONResponse(content=clean_geojson)
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load states: {str(e)}")
-
-@app.get("/api/districts")
-async def get_districts(state: str = Query(..., description="State name (GAUL1_NAME)")):
-    """
-    Return district boundaries (GAUL 2025 Level 2) for a given state as GeoJSON.
-    """
-    try:
-        # GAUL 2025 Level 2 - districts (latest version)
-        gaul = ee.FeatureCollection('FAO/GAUL/2025/level2')
-
-        # Filter to India and the specific state
-        india_districts = gaul.filter(ee.Filter.eq('GAUL0_NAME', 'India'))
-        state_districts = india_districts.filter(ee.Filter.eq('GAUL1_NAME', state))
-
-        # Check if any features
-        count = state_districts.size().getInfo()
-        if count == 0:
-            raise HTTPException(status_code=404, detail=f"No districts found for state: {state}")
-
-        geojson = state_districts.getInfo()
-
-        # Simplify properties (GAUL 2025 uses GAUL2_NAME for districts)
-        for feature in geojson['features']:
-            props = feature['properties']
-            feature['properties'] = {
-                'ADM2_NAME': props.get('GAUL2_NAME', 'Unknown'),
-                'ADM1_NAME': props.get('GAUL1_NAME', state),
-                'ADM2_CODE': props.get('GAUL2_CODE', '')
-            }
-
-        return JSONResponse(content=geojson)
-
+        raw_bytes, gz_bytes = await asyncio.to_thread(_load_states_geojson_payloads_sync)
+        wants_gzip = "gzip" in request.headers.get("accept-encoding", "").lower()
+        if wants_gzip:
+            return Response(
+                content=gz_bytes,
+                media_type="application/json",
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Cache-Control": "public, max-age=3600",
+                },
+            )
+        return Response(
+            content=raw_bytes,
+            media_type="application/json",
+            headers={
+                "Vary": "Accept-Encoding",
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load districts: {str(e)}")
+    except Exception:
+        logger.exception("Failed to load states")
+        raise HTTPException(status_code=500, detail="Failed to load state boundaries.")
+
+
+@app.get("/api/districts")
+async def get_districts(
+    request: Request,
+    state: str = Query(..., min_length=1, max_length=120, description="State name (GAUL1_NAME)"),
+) -> Response:
+    """Return district boundaries for a state (DB-cached first, GAUL 2025 Level 2 fallback)."""
+    state_name = state.strip()
+    if not state_name:
+        raise HTTPException(status_code=400, detail="State parameter cannot be empty.")
+    try:
+        raw_bytes, gz_bytes = await asyncio.to_thread(
+            _load_districts_geojson_payloads_sync, state_name
+        )
+        wants_gzip = "gzip" in request.headers.get("accept-encoding", "").lower()
+        if wants_gzip:
+            return Response(
+                content=gz_bytes,
+                media_type="application/json",
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Cache-Control": "public, max-age=3600",
+                },
+            )
+        return Response(
+            content=raw_bytes,
+            media_type="application/json",
+            headers={
+                "Vary": "Accept-Encoding",
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to load districts for state=%s", state_name)
+        raise HTTPException(status_code=500, detail="Failed to load district boundaries.")
+
 
 @app.post("/api/metrics")
-async def get_metrics(request: MetricsRequest):
+async def get_metrics(request: MetricsRequest) -> JSONResponse:
     """
     Compute forest metrics for a given geometry and year range.
-    Uses Hansen GFC by default (more accurate), falls back to Dynamic World.
-    Returns immediately with a job ID for async polling, or cached results if available.
+    Checks SQLite cache first for named regions; falls back to async GEE job.
     """
     try:
-        # Parse geometry
-        if request.geometry.get('type') == 'Feature':
-            geom = request.geometry['geometry']
-        else:
-            geom = request.geometry
+        method_name = "hansen_gfc" if request.use_hansen else "dynamic_world"
 
-        ee_geom = ee.Geometry(geom)
-
-        # Validate within India bounds
-        bounds = ee_geom.bounds().getInfo()
-        coords = bounds['coordinates'][0]
-        lons = [c[0] for c in coords]
-        lats = [c[1] for c in coords]
-        if min(lons) < INDIA_BOUNDS[0] or max(lons) > INDIA_BOUNDS[2] or \
-           min(lats) < INDIA_BOUNDS[1] or max(lats) > INDIA_BOUNDS[3]:
-            raise HTTPException(status_code=400, detail="Geometry must be within India bounds")
-
-        # Check database cache first if region info provided
         if request.region_type and request.region_name:
-            cached = get_cached_metrics(
+            cached = await asyncio.to_thread(
+                get_cached_metrics,
                 region_type=request.region_type,
                 region_name=request.region_name,
                 year_start=request.year_start,
                 year_end=request.year_end,
-                state_name=request.state_name
+                state_name=request.state_name,
+                method=method_name,
+                tree_cover_threshold=request.tree_cover_threshold,
             )
             if cached:
-                print(f"Cache hit: {request.region_type} {request.region_name}")
                 return JSONResponse(content=cached)
 
-        # Create async job
-        job_id = str(uuid.uuid4())
-        jobs[job_id] = {
-            'status': 'pending',
-            'created_at': time.time(),
-            'geometry': geom,
-            'year_start': request.year_start,
-            'year_end': request.year_end
-        }
+        geom: Optional[Dict[str, Any]] = None
+        if request.geometry is not None:
+            geom = _unwrap_geojson_geometry(request.geometry)
+        elif request.region_type == "state" and request.region_name:
+            geom = await asyncio.to_thread(get_state_geometry, request.region_name)
+        elif request.region_type == "district" and request.region_name and request.state_name:
+            geom = await asyncio.to_thread(
+                get_district_geometry, request.state_name, request.region_name
+            )
 
-        # Submit to thread pool - use Hansen GFC by default
+        if geom is None:
+            raise HTTPException(status_code=400, detail="Geometry could not be resolved.")
+
+        await asyncio.to_thread(_require_ee)
+
+        job_id = str(uuid.uuid4())
+        _create_job(
+            job_id,
+            {
+                "year_start": request.year_start,
+                "year_end": request.year_end,
+                "region_type": request.region_type,
+                "region_name": request.region_name,
+            },
+        )
+
         if request.use_hansen:
             job_executor.submit(
                 run_metrics_job_hansen,
@@ -352,456 +1247,393 @@ async def get_metrics(request: MetricsRequest):
                 request.year_end,
                 request.tree_cover_threshold,
                 request.min_mapping_unit_ha,
-                request.persistence_years
+                request.persistence_years,
+                request.region_type,
+                request.region_name,
+                request.state_name,
             )
         else:
-            job_executor.submit(run_metrics_job, job_id, geom, request.year_start, request.year_end)
+            job_executor.submit(
+                run_metrics_job,
+                job_id,
+                geom,
+                request.year_start,
+                request.year_end,
+                request.region_type,
+                request.region_name,
+                request.state_name,
+                request.tree_cover_threshold,
+            )
 
-        return JSONResponse(content={
-            'job_id': job_id,
-            'status': 'pending',
-            'message': 'Metrics computation started. Poll /api/metrics/status/{job_id} for results.',
-            'method': 'hansen_gfc' if request.use_hansen else 'dynamic_world'
-        })
+        return JSONResponse(
+            content={
+                "job_id": job_id,
+                "status": "pending",
+                "message": "Metrics computation started. Poll /api/metrics/status/{job_id} for results.",
+                "method": method_name,
+            }
+        )
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to start metrics job: {str(e)}")
+    except Exception:
+        logger.exception("Failed to start metrics job")
+        raise HTTPException(status_code=500, detail="Failed to start metrics computation.")
+
 
 @app.get("/api/metrics/status/{job_id}")
-async def get_metrics_status(job_id: str):
+async def get_metrics_status(job_id: str) -> JSONResponse:
     """Poll for metrics job status and results."""
-    if job_id not in jobs:
+    job = _get_job(job_id)
+    if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    job = jobs[job_id]
-    return JSONResponse(content={
-        'job_id': job_id,
-        'status': job['status'],
-        'result': job.get('result'),
-        'error': job.get('error')
-    })
+    return JSONResponse(
+        content={
+            "job_id": job_id,
+            "status": job["status"],
+            "result": job.get("result"),
+            "error": job.get("error"),
+        }
+    )
+
 
 @app.get("/api/metrics")
 async def get_metrics_get(
     geometry: str = Query(..., description="GeoJSON geometry as JSON string"),
     year_start: int = Query(2015),
-    year_end: int = Query(2024)
-):
-    """GET version of metrics endpoint - synchronous for simple queries."""
+    year_end: int = Query(2024),
+    use_hansen: bool = Query(True),
+) -> JSONResponse:
+    """GET version of metrics endpoint — synchronous for small geometries."""
+    if len(geometry.encode("utf-8")) > MAX_GEOJSON_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"geometry payload exceeds maximum allowed size ({MAX_GEOJSON_BYTES} bytes).",
+        )
     try:
         geom = json.loads(geometry)
-        request = MetricsRequest(geometry=geom, year_start=year_start, year_end=year_end)
-        # For GET, run synchronously (small geometries only)
-        ee_geom = ee.Geometry(geom)
-        metrics = compute_metrics_for_geometry(ee_geom, request.year_start, request.year_end)
-        return JSONResponse(content=metrics)
     except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="Invalid geometry JSON")
+        raise HTTPException(status_code=400, detail="Invalid geometry JSON.")
+
+    try:
+        req = MetricsRequest(
+            geometry=geom,
+            year_start=year_start,
+            year_end=year_end,
+            use_hansen=use_hansen,
+        )
+    except ValidationError as exc:
+        first_err = exc.errors()[0].get("msg", "Invalid metrics request.") if exc.errors() else "Invalid metrics request."
+        raise HTTPException(status_code=400, detail=first_err)
+
+    try:
+        raw_geom = _unwrap_geojson_geometry(req.geometry)
+
+        def _compute_sync() -> Dict[str, Any]:
+            _require_ee()
+            ee_geom = ee.Geometry(raw_geom)
+            if req.use_hansen:
+                return compute_metrics_hansen(
+                    ee_geom,
+                    year_start=req.year_start,
+                    year_end=req.year_end,
+                    tree_cover_threshold=req.tree_cover_threshold,
+                    min_mapping_unit_ha=req.min_mapping_unit_ha,
+                    persistence_years=req.persistence_years,
+                )
+            return compute_metrics_for_geometry(ee_geom, req.year_start, req.year_end)
+
+        metrics = await asyncio.to_thread(_compute_sync)
+        return JSONResponse(content=metrics)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to compute metrics: {str(e)}")
+    except Exception:
+        logger.exception("Failed to compute GET metrics")
+        raise HTTPException(status_code=500, detail="Failed to compute forest metrics.")
 
-# Default tree cover threshold for forest definition (consistent with cost surface)
-TREE_COVER_THRESHOLD = 30
-# Corridor width for forest crossing calculation (meters) - wider to ensure pixel coverage at 30m scale
-FOREST_CORRIDOR_WIDTH_M = 2000
 
 @app.post("/api/route")
-async def generate_route(request: RouteRequest):
-    """
-    Generate eco-friendly route between two points.
+async def generate_route(request: RouteRequest) -> JSONResponse:
+    """Generate eco-friendly and alternative routes between two points in India."""
+    result = await asyncio.to_thread(_compute_route_with_fallback_sync, request)
+    return JSONResponse(content=result)
 
-    Uses GEE detour method with Hansen GFC cost surface (recommended).
-    Local Dijkstra routing is available for shorter distances (< 100km).
-    """
+
+@app.post("/api/change")
+async def detect_change(request: ChangeRequest) -> JSONResponse:
+    """Detect forest cover clearings and linear/road-like patches between two years."""
+    def _run() -> Dict[str, Any]:
+        _require_ee()
+        return detect_forest_change(
+            geometry=request.geometry,
+            year_before=request.year_before,
+            year_after=request.year_after,
+            tree_cover_threshold=request.tree_cover_threshold,
+            ndvi_drop_threshold=request.ndvi_drop_threshold,
+            scale=request.scale,
+            max_features=request.max_features,
+        )
+
     try:
-        # Validate points
-        is_valid, error = validate_points_in_india([request.start, request.end])
-        if not is_valid:
-            raise HTTPException(status_code=400, detail=error)
-
-        # Check distance for local routing eligibility
-        from route import compute_direct_route
-        direct = compute_direct_route(request.start, request.end)
-        distance_km = direct['distanceKm']
-
-        # Adaptive corridor buffer so A* can route around forests at any distance
-        buffer_km = request.buffer_km if request.buffer_km is not None else max(10.0, min(40.0, distance_km * 0.2))
-
-        if request.use_local_routing:
-            # Export cost grid and run local A* (create_cost_grid_from_gee scales resolution to stay under 262k pixels)
-            cost_grid_data = export_cost_grid_for_routing(
-                start=request.start,
-                end=request.end,
-                buffer_km=buffer_km,
-                year=2024,
-                tree_cover_threshold=TREE_COVER_THRESHOLD,
-                infrastructure_type=request.infrastructure_type,
-                routing_scale=100
-            )
-
-            config = RoutingConfig(
-                resolution_m=100,
-                max_gradient_deg=30.0 if request.infrastructure_type == "road" else 2.0,
-                corridor_width_m=60.0 if request.infrastructure_type == "road" else 30.0,
-                enforce_max_gradient=True,
-                use_astar=True
-            )
-
-            local_result = compute_route_local(cost_grid_data, config)
-
-            if local_result.get('method') == 'local_dijkstra_fallback':
-                result = compute_route_gee_hansen(
-                    start=request.start,
-                    end=request.end,
-                    corridor_width_m=1000,
-                    year=2024,
-                    tree_cover_threshold=TREE_COVER_THRESHOLD,
-                    infrastructure_type=request.infrastructure_type
-                )
-            else:
-                # Compute forest crossed for both using Hansen (consistent threshold & wider corridor)
-                direct_forest_ha = compute_forest_crossed_by_line_hansen(
-                    direct['geometry']['coordinates'],
-                    FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
-                )
-                eco_forest_ha = compute_forest_crossed_by_line_hansen(
-                    local_result['geometry']['coordinates'],
-                    FOREST_CORRIDOR_WIDTH_M, 2024, TREE_COVER_THRESHOLD
-                )
-
-                # Guard: eco route should never cross more forest than direct route
-                if eco_forest_ha > direct_forest_ha or (direct_forest_ha == 0 and local_result['distanceKm'] > direct['distanceKm']):
-                    eco_geom = direct['geometry']
-                    eco_dist = direct['distanceKm']
-                    eco_forest_ha = direct_forest_ha
-                else:
-                    eco_geom = local_result['geometry']
-                    eco_dist = local_result['distanceKm']
-
-                direct_impact = direct_forest_ha / direct['distanceKm'] if direct['distanceKm'] > 0 else 0
-                eco_impact = eco_forest_ha / eco_dist if eco_dist > 0 else 0
-
-                savings_percent = ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100) if direct_forest_ha > 0 else 0
-
-                result = {
-                    'ecoRoute': {
-                        'geometry': eco_geom,
-                        'distanceKm': eco_dist,
-                        'forestCrossedHa': round(eco_forest_ha, 2),
-                        'impactScore': round(eco_impact, 3)
-                    },
-                    'directRoute': {
-                        'geometry': direct['geometry'],
-                        'distanceKm': direct['distanceKm'],
-                        'forestCrossedHa': round(direct_forest_ha, 2),
-                        'impactScore': round(direct_impact, 3)
-                    },
-                    'comparison': {
-                        'eco': {
-                            'distanceKm': eco_dist,
-                            'forestCrossedHa': round(eco_forest_ha, 2),
-                            'impactScore': round(eco_impact, 3)
-                        },
-                        'direct': {
-                            'distanceKm': direct['distanceKm'],
-                            'forestCrossedHa': round(direct_forest_ha, 2),
-                            'impactScore': round(direct_impact, 3)
-                        },
-                        'savings': {
-                            'forestHa': round(direct_forest_ha - eco_forest_ha, 2),
-                            'percentReduction': round(savings_percent, 1)
-                        }
-                    },
-                    'method': 'local_dijkstra'
-                }
-        else:
-            # Use GEE detour method with Hansen GFC cost surface
-            result = compute_route_gee_hansen(
-                start=request.start,
-                end=request.end,
-                corridor_width_m=1000,
-                year=2024,
-                tree_cover_threshold=TREE_COVER_THRESHOLD,
-                infrastructure_type=request.infrastructure_type
-            )
-
+        result = await asyncio.to_thread(_run)
         return JSONResponse(content=result)
-
     except HTTPException:
         raise
-    except Exception as e:
-        # Fallback to original GEE method
-        try:
-            result = compute_route_comparison(
-                start=request.start,
-                end=request.end,
-                corridor_width_m=1000,
-                year=2024,
-                cost_weights=None,
-                infrastructure_type=request.infrastructure_type
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Forest change detection failed")
+        raise HTTPException(status_code=500, detail="Forest change detection failed.")
+
+
+@app.post("/api/compliance")
+async def check_compliance(request: ComplianceRequest) -> JSONResponse:
+    """Compare detected clearings against an approved boundary or alignment buffer fallback."""
+    def _run() -> Dict[str, Any]:
+        _require_ee()
+        if request.clearings_geometry is not None:
+            clearings_input: Any = request.clearings_geometry
+        else:
+            if request.analysis_geometry is not None:
+                eval_geom: Any = request.analysis_geometry
+            else:
+                align_ee = ee.Geometry(_unwrap_geojson_geometry(request.alignment_or_aoi))
+                expanded = align_ee.buffer(max(float(request.buffer_width_m) * 2.0, 2000.0))
+                if request.approved_boundary is not None:
+                    approved_ee = ee.Geometry(_unwrap_geojson_geometry(request.approved_boundary))
+                    eval_geom = approved_ee.union(expanded, maxError=request.scale)
+                else:
+                    eval_geom = expanded
+
+            clearings_input = build_change_mask_image(
+                geometry=eval_geom,
+                year_before=request.year_before,
+                year_after=request.year_after,
+                tree_cover_threshold=request.tree_cover_threshold,
+                ndvi_drop_threshold=request.ndvi_drop_threshold,
             )
-            result['method'] = 'gee_detour_fallback'
-            result['fallback_reason'] = str(e)
-            return JSONResponse(content=result)
-        except Exception as e2:
-            raise HTTPException(status_code=500, detail=f"Failed to generate route: {str(e2)}")
 
+        return check_boundary_compliance(
+            clearings_image_or_geom=clearings_input,
+            alignment_or_aoi=request.alignment_or_aoi,
+            approved_boundary=request.approved_boundary,
+            buffer_width_m=request.buffer_width_m,
+            scale=request.scale,
+            analysis_geometry=request.analysis_geometry,
+        )
 
-# ============================================
-# Async GeoTIFF Export & Wide-Corridor Routing Endpoints
-# ============================================
-
-@app.post("/api/route/export")
-async def export_cost_grid(request: RouteExportRequest):
-    """
-    Export cost grid as GeoTIFF to Google Drive via GEE Export API (async).
-
-    This enables true least-cost path routing with 10-20km+ search corridors.
-    The export runs asynchronously; poll /api/route/export/status/{task_id} for completion.
-
-    Args:
-        start: [lon, lat] start point
-        end: [lon, lat] end point
-        infrastructure_type: 'road', 'rail', 'pipeline', 'transmission'
-        buffer_km: Buffer around line (km) - 10-20km for wide search
-        routing_scale: Resolution in meters (100m recommended)
-        include_protected: Include WDPA protected areas as barriers
-        include_corridors: Include wildlife corridors as high cost
-        include_rivers: Include river crossing cost
-        include_slope: Include terrain slope
-        tree_cover_threshold: Forest definition threshold
-        year: Year for forest cover
-
-    Returns:
-        Dict with task_id, status, and metadata for polling
-    """
     try:
-        # Validate points
-        is_valid, error = validate_points_in_india([request.start, request.end])
-        if not is_valid:
-            raise HTTPException(status_code=400, detail=error)
+        result = await asyncio.to_thread(_run)
+        return JSONResponse(content=result)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Boundary compliance screening failed")
+        raise HTTPException(status_code=500, detail="Boundary compliance screening failed.")
 
-        # Start async export
-        result = export_cost_grid_geotiff_async(
-            start=request.start,
-            end=request.end,
-            buffer_km=request.buffer_km,
+
+@app.post("/api/impact")
+async def assess_impact(request: ImpactRequest) -> JSONResponse:
+    """Assess forest loss, landscape fragmentation, and protected-area/ecoregion crossings."""
+    def _run() -> Dict[str, Any]:
+        _require_ee()
+        return assess_ecological_impact(
+            aoi_geometry=request.aoi_geometry,
+            year_before=request.year_before,
+            year_after=request.year_after,
+            route_coords=request.route_coords,
+            corridor_width_m=request.corridor_width_m,
+            tree_cover_threshold=request.tree_cover_threshold,
+            scale=request.scale,
+        )
+
+    try:
+        result = await asyncio.to_thread(_run)
+        return JSONResponse(content=result)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Ecological impact assessment failed")
+        raise HTTPException(status_code=500, detail="Ecological impact assessment failed.")
+
+
+@app.post("/api/accuracy")
+async def evaluate_accuracy(request: AccuracyRequest) -> JSONResponse:
+    """Compute confusion matrix & accuracy metrics against real reference samples."""
+    samples = request.reference_samples
+    is_empty = (
+        samples is None
+        or (isinstance(samples, (list, tuple)) and len(samples) == 0)
+        or (
+            isinstance(samples, dict)
+            and (
+                len(samples) == 0
+                or (samples.get("type") == "FeatureCollection" and not samples.get("features"))
+            )
+        )
+    )
+    if is_empty:
+        raise HTTPException(
+            status_code=400,
+            detail="reference_samples cannot be empty; real ground-truth reference samples are required.",
+        )
+
+    def _run() -> Dict[str, Any]:
+        if request.predicted_labels is None:
+            _require_ee()
+        return evaluate_accuracy_metrics(
+            reference_samples=samples,
+            predicted_labels=request.predicted_labels,
             year=request.year,
             tree_cover_threshold=request.tree_cover_threshold,
-            infrastructure_type=request.infrastructure_type,
-            routing_scale=request.routing_scale,
-            include_protected=request.include_protected,
-            include_corridors=request.include_corridors,
-            include_rivers=request.include_rivers,
-            include_slope=request.include_slope
+            label_property=request.label_property,
+            labels=request.labels,
+            scale=request.scale,
         )
 
-        return JSONResponse(content={
-            'task_id': result['task_id'],
-            'status': 'running',
-            'message': result['message'],
-            'buffer_km': request.buffer_km,
-            'infrastructure_type': request.infrastructure_type,
-            'routing_scale': request.routing_scale
-        })
-
+    try:
+        result = await asyncio.to_thread(_run)
+        return JSONResponse(content=result)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to start export: {str(e)}")
-
-
-@app.get("/api/route/export/status/{task_id}")
-async def check_export_status(task_id: str):
-    """
-    Check status of a GeoTIFF export task.
-
-    Args:
-        task_id: Task ID from /api/route/export
-
-    Returns:
-        Dict with status, state, and error_message if failed
-    """
-    try:
-        result = check_export_task(task_id)
-        return JSONResponse(content=result)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to check export status: {str(e)}")
-
-
-@app.get("/api/route/export/tasks")
-async def list_export_tasks_endpoint(
-    states: Optional[str] = Query(None, description="Comma-separated task states to filter")
-):
-    """
-    List all GEE export tasks.
-
-    Args:
-        states: Comma-separated states (RUNNING, READY, COMPLETED, FAILED)
-
-    Returns:
-        List of task info dicts
-    """
-    try:
-        state_list = states.split(',') if states else None
-        tasks = list_export_tasks(state_list)
-        return JSONResponse(content={'tasks': tasks})
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to list export tasks: {str(e)}")
-
-
-@app.post("/api/route/from-geotiff")
-async def route_from_geotiff(request: RouteFromGeoTIFFRequest):
-    """
-    Compute least-cost route from a pre-exported GeoTIFF cost surface.
-
-    This is the high-quality routing endpoint for wide corridors (10-20km+).
-    The GeoTIFF must be pre-exported via /api/route/export and downloaded to the server.
-
-    Args:
-        start: [lon, lat] start point
-        end: [lon, lat] end point
-        infrastructure_type: 'road', 'rail', 'pipeline', 'transmission'
-        cost_tiff_path: Path to cost surface GeoTIFF on server
-        barrier_tiff_path: Optional barrier mask GeoTIFF
-        corridor_width_m: Corridor width for forest crossing calculation
-        year: Year for forest cover
-
-    Returns:
-        Route comparison dict with ecoRoute, directRoute, comparison
-    """
-    try:
-        # Validate points
-        is_valid, error = validate_points_in_india([request.start, request.end])
-        if not is_valid:
-            raise HTTPException(status_code=400, detail=error)
-
-        # Check if GeoTIFF exists
-        if not os.path.exists(request.cost_tiff_path):
-            raise HTTPException(
-                status_code=404,
-                detail=f"Cost GeoTIFF not found: {request.cost_tiff_path}. Export first via /api/route/export and download to server."
-            )
-
-        # Compute route comparison
-        result = compute_route_comparison_local(
-            start=request.start,
-            end=request.end,
-            cost_tiff_path=request.cost_tiff_path,
-            infrastructure_type=request.infrastructure_type,
-            corridor_width_m=request.corridor_width_m,
-            year=request.year,
-            barrier_tiff_path=request.barrier_tiff_path
-        )
-
-        return JSONResponse(content=result)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to compute route from GeoTIFF: {str(e)}")
-
-
-@app.get("/api/cost-surface/weights")
-async def get_cost_surface_weights():
-    """
-    Get infrastructure-specific cost surface weight presets.
-
-    Returns:
-        Dict with weight configurations for each infrastructure type
-    """
-    return JSONResponse(content=INFRASTRUCTURE_WEIGHTS)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Accuracy assessment failed")
+        raise HTTPException(status_code=500, detail="Accuracy assessment failed.")
 
 
 # ============================================
-# Tile Endpoints
+# Tile Endpoints (Server-Side Proxy + Cache)
 # ============================================
 @app.get("/tiles/forest-cover/{z}/{x}/{y}.png")
-async def forest_cover_tile(z: int, x: int, y: int, year: int = Query(2024, ge=2000, le=2024)):
-    """
-    Serve forest cover tiles computed from Hansen GFC.
-    Returns a PNG tile via redirect to GEE tile server.
-    """
+async def forest_cover_tile(
+    z: int = Path(..., ge=0, le=22),
+    x: int = Path(..., ge=0),
+    y: int = Path(..., ge=0),
+    year: int = Query(2024, ge=2000, le=2024),
+) -> Response:
+    """Serve forest cover PNG tiles proxied via TileServerCache (no raw GEE tokens exposed)."""
+    _validate_tile_xyz(z, x, y)
+    vis_params = {
+        "min": 0,
+        "max": 1,
+        "palette": ["#F9F8F4", "#E4EBDA", "#D4DDC7", "#C1CEB1"],
+        "opacity": 0.7,
+    }
     try:
-        forest = get_forest_mask_year(year)
-
-        # Hansen forest is binary, visualize with subtle green palette
-        vis_params = {
-            'min': 0,
-            'max': 1,
-            'palette': ['#F9F8F4', '#E4EBDA', '#D4DDC7', '#C1CEB1'],
-            'opacity': 0.7
-        }
-
-        map_id = forest.getMapId(vis_params)
-        tile_url = f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
-
-        return RedirectResponse(url=tile_url.format(z=z, x=x, y=y))
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate tile: {str(e)}")
+        png_bytes = await asyncio.to_thread(
+            _fetch_tile_png_sync,
+            "forest-cover",
+            z,
+            x,
+            y,
+            lambda: get_forest_mask_year(year),
+            vis_params,
+            year=year,
+        )
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to serve forest-cover tile z=%s x=%s y=%s", z, x, y)
+        raise HTTPException(status_code=500, detail="Failed to generate forest cover tile.")
 
 
 @app.get("/tiles/forest-loss/{z}/{x}/{y}.png")
-async def forest_loss_tile(z: int, x: int, y: int, year: int = Query(2024, ge=2001, le=2024)):
-    """
-    Serve annual forest loss tiles from Hansen GFC.
-    Shows loss for a specific year with MMU and persistence filter.
-    """
+async def forest_loss_tile(
+    z: int = Path(..., ge=0, le=22),
+    x: int = Path(..., ge=0),
+    y: int = Path(..., ge=0),
+    year: int = Query(2024, ge=2001, le=2024),
+) -> Response:
+    """Serve annual forest loss PNG tiles proxied via TileServerCache."""
+    _validate_tile_xyz(z, x, y)
+    vis_params = {
+        "min": 0,
+        "max": 1,
+        "palette": ["#fff3e0", "#ff9800", "#f44336", "#b71c1c"],
+        "opacity": 0.8,
+    }
     try:
-        loss = get_annual_loss_mask(year)
-
-        vis_params = {
-            'min': 0,
-            'max': 1,
-            'palette': ['#fff3e0', '#ff9800', '#f44336', '#b71c1c'],
-            'opacity': 0.8
-        }
-
-        map_id = loss.getMapId(vis_params)
-        tile_url = f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
-
-        return RedirectResponse(url=tile_url.format(z=z, x=x, y=y))
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate loss tile: {str(e)}")
+        png_bytes = await asyncio.to_thread(
+            _fetch_tile_png_sync,
+            "forest-loss",
+            z,
+            x,
+            y,
+            lambda: get_annual_loss_mask(year),
+            vis_params,
+            year=year,
+        )
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to serve forest-loss tile z=%s x=%s y=%s", z, x, y)
+        raise HTTPException(status_code=500, detail="Failed to generate forest loss tile.")
 
 
 @app.get("/tiles/cost-surface/{z}/{x}/{y}.png")
 async def cost_surface_tile(
-    z: int, x: int, y: int,
+    z: int = Path(..., ge=0, le=22),
+    x: int = Path(..., ge=0),
+    y: int = Path(..., ge=0),
     year: int = Query(2024, ge=2000, le=2024),
-    infrastructure_type: str = Query("road", regex="^(road|rail)$")
-):
-    """
-    Serve cost surface tiles for routing visualization.
-    """
-    try:
-        from cost_surface import create_composite_cost_surface
-        cost = create_composite_cost_surface(year)
+    infrastructure_type: str = Query("road", pattern="^(road|rail|railway)$"),
+) -> Response:
+    """Serve cost surface PNG tiles proxied via TileServerCache."""
+    _validate_tile_xyz(z, x, y)
+    infra = "rail" if infrastructure_type in ("rail", "railway") else "road"
+    vis_params = {
+        "min": 1,
+        "max": 50,
+        "palette": ["#ffffb2", "#fecc5c", "#fd8d3c", "#f03b20", "#bd0026"],
+    }
 
-        if infrastructure_type == "rail":
-            from cost_surface import create_slope_cost_surface
+    def _build_cost() -> ee.Image:
+        cost = create_composite_cost_surface(year)
+        if infra == "rail":
             slope_cost = create_slope_cost_surface(max_slope_cost=15.0)
             cost = cost.add(slope_cost.multiply(0.5))
+        return cost
 
-        vis_params = {
-            'min': 1,
-            'max': 50,
-            'palette': ['#ffffb2', '#fecc5c', '#fd8d3c', '#f03b20', '#bd0026']
-        }
+    try:
+        png_bytes = await asyncio.to_thread(
+            _fetch_tile_png_sync,
+            "cost-surface",
+            z,
+            x,
+            y,
+            _build_cost,
+            vis_params,
+            year=year,
+            infrastructure_type=infra,
+        )
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to serve cost-surface tile z=%s x=%s y=%s", z, x, y)
+        raise HTTPException(status_code=500, detail="Failed to generate cost surface tile.")
 
-        map_id = cost.getMapId(vis_params)
-        tile_url = f"https://earthengine.googleapis.com/map/{map_id['mapid']}/{{z}}/{{x}}/{{y}}?token={map_id['token']}"
-
-        return RedirectResponse(url=tile_url.format(z=z, x=x, y=y))
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate cost surface tile: {str(e)}")
 
 # ============================================
 # Static file serving for frontend
@@ -809,9 +1641,11 @@ async def cost_surface_tile(
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
+
 @app.get("/")
-async def serve_frontend():
+async def serve_frontend() -> FileResponse:
     return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
 
 # ============================================
 # Main
