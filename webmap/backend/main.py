@@ -515,7 +515,7 @@ class MetricsRequest(BaseModel):
     tree_cover_threshold: int = Field(default=DEFAULT_TREE_COVER_THRESHOLD, ge=0, le=100)
     min_mapping_unit_ha: float = Field(default=MIN_MAPPING_UNIT_HA, ge=0.09, le=100.0)
     persistence_years: int = Field(default=PERSISTENCE_YEARS, ge=0, le=10)
-    use_hansen: bool = True
+    use_hansen: bool = False
 
     @field_validator("geometry")
     @classmethod
