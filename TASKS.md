@@ -19,9 +19,10 @@ The **eco-friendly route** is the main feature. Build in this order:
 1. Phase 0 decisions needed for the route, then Phase 1 (setup)
 2. Phase 2 (landing page: India forest cover map)
 3. Phase 7 (route), the main feature
-4. Phases 3, 4, 5 (states, cities, search)
-5. Phase 8 (change detection and compliance)
-6. Phase 9 (finish)
+4. **Phase 10-16: Route comparison & polish (NEW — from routing review)**
+5. Phases 3, 4, 5 (states, cities, search)
+6. Phase 8 (change detection and compliance)
+7. Phase 9 (finish)
 
 **Phase 6 (custom draw select) is PAUSED.** Do not start A1 to A3.
 
@@ -119,7 +120,7 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 ---
 
-## Phase 3: States
+## Phase 3: States (duplicate section from original — kept for reference)
 
 - [ ] **S1. Load state boundaries and show them on the map.**
   Owner: ___ | Depends on: D1, L1 | Files: `scripts/`, `webmap/`
@@ -280,7 +281,218 @@ The **eco-friendly route** is the main feature. Build in this order:
   Done when: a new teammate can run the app from the README alone.
 
 ---
-**Done (UI Responsiveness Fix):**
+
+## Phase 10: Fix the baseline (DO FIRST — new from routing review)
+
+- [ ] **B1. Replace straight-line "Direct Route" with conventional least-cost route.**
+  Owner: ___ | Depends on: R3, R6 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Use distance + terrain/slope only (forests ignored). Cost = 1.0 everywhere + slope cost. No forest cost, no protected areas.
+  Done when: baseline route follows terrain reasonably, length matches known road distances (e.g. Kerala–Tuticorin ~200km vs Google Maps).
+
+- [ ] **B2. Confirm baseline length is realistic against known road distances.**
+  Owner: ___ | Depends on: B1 | Files: `scripts/route_local.py`, test script/notebook
+  Notes: Test Kerala (Kochi) → Tuticorin. Expected ~200km. If >20% off, investigate graph resolution / cost function.
+  Done when: baseline within 15% of Google Maps distance for 3 test pairs.
+
+- [ ] **B3. Rename routes in UI to match new logic.**
+  Owner: ___ | Depends on: B1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
+  Notes: "Direct Route" → "Fastest (Terrain Only)"; "Eco Route" → "Greenest (Forest Avoidance)".
+  Done when: UI labels, tooltips, and route cards use new names consistently.
+
+---
+
+## Phase 11: Eco-weight presets (core feature)
+
+- [ ] **W1. Expose `forest_weight` parameter in routing function (0 = ignore forests, high = avoid strongly).**
+  Owner: ___ | Depends on: B1 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`
+  Notes: Add `forest_weight` to `RoutingConfig` and `INFRASTRUCTURE_CONFIGS`. Cost = base + forest_weight × forest_cost. Default presets use this.
+  Done when: function accepts `forest_weight`, routing works at 0, 1, 5, 10, 100.
+
+- [ ] **W2. Define three presets and tune on Kerala–Tuticorin test case.**
+  Owner: ___ | Depends on: W1 | Files: `scripts/route_local.py`, `webmap/frontend/app.js`
+  Notes: 
+  - Fastest: `forest_weight = 0` (terrain/slope only)
+  - Balanced: `forest_weight` at "knee" of trade-off curve (see Phase 14)
+  - Greenest: current eco-friendly behaviour (`forest_weight ≈ 10` or tuned)
+  Done when: three presets produce visibly different routes on test case; metrics recorded.
+
+- [ ] **W3. Add UI control (3-way toggle or slider with snap points) next to "Generate Route".**
+  Owner: ___ | Depends on: W2 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Radio buttons or segmented control: [Fastest] [Balanced • Recommended] [Greenest].
+  Done when: user can select preset; selection persists for session.
+
+- [ ] **W4. Generate all three routes in one click and draw them together.**
+  Owner: ___ | Depends on: W3 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Backend endpoint `/api/route/compare` returns {fastest, balanced, greenest} with geometries + metrics. Frontend calls once, renders all three.
+  Done when: single "Generate Routes" click produces three coloured lines on map.
+
+- [ ] **W5. Mark Balanced as "Recommended" in UI.**
+  Owner: ___ | Depends on: W3 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Visual badge, default selection, tooltip explaining "Best trade-off".
+  Done when: Balanced is pre-selected and visually distinguished.
+
+---
+
+## Phase 12: Colours and map UX
+
+- [ ] **U1. Colour code routes: Fastest = grey/orange, Balanced = blue/amber, Greenest = green.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Use colour-blind safe palette (e.g. viridis-inspired). Fastest: `#ff7f00`, Balanced: `#377eb8`, Greenest: `#4daf4a`.
+  Done when: three routes render in distinct colours matching legend.
+
+- [ ] **U2. Use different line styles for colour-blind accessibility (solid/dashed/dotted).**
+  Owner: ___ | Depends on: U1 | Files: `webmap/frontend/app.js`
+  Notes: Fastest: dashed, Balanced: solid, Greenest: dotted. Or use dash patterns + width.
+  Done when: routes distinguishable in greyscale.
+
+- [ ] **U3. Add a map legend (routes + forest layer).**
+  Owner: ___ | Depends on: U1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
+  Notes: Reuse header legend dropdown. Add route entries with colour + dash sample.
+  Done when: legend shows all active layers with correct styling.
+
+- [ ] **U4. Highlight selected route (thicker line) and dim others.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Click route card or line → weight 5px selected, 2px others at 50% opacity.
+  Done when: interaction works; selection reflected in comparison panel.
+
+- [ ] **U5. Hover/click on route shows tooltip: distance, forest ha crossed, extra km vs Fastest.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Tooltip follows cursor or appears on click. Data from route comparison response.
+  Done when: tooltip shows all three metrics for each route.
+
+- [ ] **U6. Make route cards clickable to select/highlight matching route.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Route cards in comparison panel sync with map selection.
+  Done when: clicking card highlights line on map and vice versa.
+
+- [ ] **U7. Show forest-crossing segments in contrasting colour along route (e.g. red overlay where route enters forest).**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/backend/main.py`
+  Notes: Backend returns forest segments as separate GeoJSON. Frontend renders as red dashed overlay on route.
+  Done when: forest portions visually distinct on all three routes.
+
+- [ ] **U8. Add loading spinner/disabled button while routes generate.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Show spinner in button, disable inputs, show progress if GeoTIFF export needed.
+  Done when: UI gives clear feedback during 5-30s generation.
+
+- [ ] **U9. Zoom map to fit all routes after generation.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: `map.fitBounds(L.latLngBounds(allRoutePoints), {padding: [50,50]})`.
+  Done when: all three routes visible after generation without manual zoom.
+
+---
+
+## Phase 13: Comparison panel
+
+- [ ] **P1. Table of Fastest / Balanced / Greenest: distance, forest crossed (ha), % extra distance vs Fastest, % forest reduction vs Fastest.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
+  Notes: Replace current single-route metrics with 3-column table.
+  Done when: table renders with correct numbers for test case.
+
+- [ ] **P2. Badge on best option per metric (shortest, least forest).**
+  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Small "🏆 Shortest", "🌲 Least Forest" badges in table headers.
+  Done when: badges appear correctly.
+
+- [ ] **P3. Replace opaque "Est. Impact" number with components, or document formula in tooltip.**
+  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`
+  Notes: Show breakdown: forest ha + protected ha + water crossings + slope penalty. Or add info icon with formula.
+  Done when: impact components visible or documented.
+
+- [ ] **P4. Update "Savings" banner to compare Balanced vs Fastest ("+X km for -Y% forest").**
+  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`
+  Notes: Banner at top of panel: "Balanced saves 42% forest at +18 km vs Fastest".
+  Done when: banner shows correct trade-off for test case.
+
+---
+
+## Phase 14: Trade-off curve (nice to have)
+
+- [ ] **T1. Run weight sweep (8–10 values) and store distance + forest ha for each.**
+  Owner: ___ | Depends on: W1 | Files: `scripts/route_local.py`, `webmap/backend/main.py`
+  Notes: Sweep `forest_weight` = [0, 0.5, 1, 2, 3, 5, 7, 10, 15, 20]. Return array of {weight, distance_km, forest_ha}.
+  Done when: endpoint `/api/route/tradeoff` returns sweep data for test pair.
+
+- [ ] **T2. Plot distance vs forest ha as small chart in panel.**
+  Owner: ___ | Depends on: T1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
+  Notes: Use simple Canvas or Chart.js (if added). X=distance, Y=forest ha. Point = weight.
+  Done when: scatter plot renders in comparison panel.
+
+- [ ] **T3. Pick knee point automatically and use as Balanced preset.**
+  Owner: ___ | Depends on: T1 | Files: `scripts/route_local.py`
+  Notes: Knee = max curvature point on Pareto front. Use `kneedle` algorithm or max distance from line connecting endpoints.
+  Done when: Balanced weight auto-selected from sweep; matches manual tuning.
+
+- [ ] **T4. Highlight three preset points on curve.**
+  Owner: ___ | Depends on: T2, T3 | Files: `webmap/frontend/app.js`
+  Notes: Fastest/Balanced/Greenest shown as larger markers with labels on trade-off chart.
+  Done when: chart shows preset positions clearly.
+
+---
+
+## Phase 15: Existing roads/rails (ONLY IF FEASIBLE)
+
+**Feasibility gate (time-box to ~2 hours):**
+
+- [ ] **E1. Check whether OSM road/rail data for study area can be obtained (Overpass API or Geofabrik extract for South India).**
+  Owner: ___ | Depends on: W4 | Files: exploration script/notebook
+  Notes: Query Overpass for `highway=motorway|trunk|primary|secondary` and `railway=rail` in South India bbox. Or download Geofabrik `south-india-latest.osm.pbf`.
+  Done when: data obtained and inspected; decision recorded.
+
+- [ ] **E2. Check it can be rasterised/joined to existing cost grid or graph without major rework.**
+  Owner: ___ | Depends on: E1 | Files: exploration script/notebook
+  Notes: Rasterise OSM lines to same grid resolution (30m/100m). Apply cost discount (0.2–0.5×) on infrastructure cells.
+  Done when: prototype shows discounted corridors in cost grid.
+
+- [ ] **E3. Check routing still runs in acceptable time with extra layer.**
+  Owner: ___ | Depends on: E2 | Files: exploration script/notebook
+  Notes: Benchmark Dijkstra on grid with infrastructure layer. Target <10s for 20km corridor.
+  Done when: performance acceptable or documented as blocker.
+
+- [ ] **DECISION: If any check fails, skip rest of phase and list under Future Work.**
+  Owner: ___ | Depends on: E1, E2, E3 | Files: `docs/decisions.md`
+  Done when: team decision recorded.
+
+**If feasible:**
+
+- [ ] **E4. Filter to useful classes (motorway, trunk, primary, secondary; rail).**
+- [ ] **E5. Apply cost discount on cells/edges on existing infrastructure (e.g. 0.2–0.5× cost).**
+- [ ] **E6. Add map layer toggle to show existing roads/rails.**
+- [ ] **E7. Add "% of route on existing corridors" to comparison table.**
+- [ ] **E8. Re-tune three presets with new layer.**
+
+---
+
+## Phase 16: Polish and report
+
+- [ ] **R1. Add short "How it works" info panel in UI.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Modal or collapsible section: cost surface, presets, trade-off curve, limitations.
+  Done when: accessible from route tool; explains in 2-3 sentences per concept.
+
+- [ ] **R2. Handle errors (no route found, start/destination outside data area) with clear messages.**
+  Owner: ___ | Depends on: W4 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: "No path found — try wider corridor" / "Point outside India bounds" / "Export failed — retry".
+  Done when: all error paths tested and user-friendly.
+
+- [ ] **R3. Take screenshots: before (old comparison) vs after (three routes + curve).**
+  Owner: ___ | Depends on: U1, T2 | Files: `docs/screenshots/`
+  Notes: Kerala–Tuticorin test case. Before: single eco vs straight. After: three routes + trade-off chart.
+  Done when: screenshots committed to docs.
+
+- [ ] **R4. Write Future Work section: forest tiers, bridge/tunnel mitigation, gradient limits, fragmentation metrics.**
+  Owner: ___ | Depends on: R3 | Files: `docs/future_work.md`
+  Notes: Document known limitations and research directions.
+  Done when: future work doc created and linked from README.
+
+- [ ] **R5. Cite: Wu & Li (2022) route planning model; Pareto-based alignment optimisation; WII Eco-friendly Measures guidelines.**
+  Owner: ___ | Depends on: R4 | Files: `docs/references.md`, `docs/future_work.md`
+  Done when: citations added to documentation.
+
+---
+
+## Completed (UI Responsiveness Fix)
+
 - Implemented async metrics with job polling (backend: `/api/metrics` POST returns job_id, `/api/metrics/status/{job_id}` for polling; frontend: `pollMetricsJob()` with 500ms intervals, loading spinner)
 - UI stays responsive during 30-90s metric computations for large areas
 - Trend period dropdown also uses async polling
