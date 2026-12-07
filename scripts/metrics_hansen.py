@@ -479,11 +479,11 @@ def _compute_adaptive_corridor(
 
     if est_pixels > max_pixels:
         scale_factor = math.sqrt(est_pixels / max_pixels)
-        effective_scale = min(500, int(math.ceil(effective_scale * scale_factor)))
+        effective_scale = min(2000, int(math.ceil(effective_scale * scale_factor)))
         min_lon, min_lat, max_lon, max_lat, px_w, px_h = _dims(effective_buffer_km, effective_scale)
         est_pixels = px_w * px_h
 
-        # If still over limit at 500m scale, shrink buffer_km down to keep under limit
+        # If still over limit at 2000m scale, shrink buffer_km down to keep under limit
         if est_pixels > max_pixels and effective_buffer_km > 1.0:
             shrink = math.sqrt(max_pixels / est_pixels)
             effective_buffer_km = max(1.0, round(effective_buffer_km * shrink, 2))
@@ -585,7 +585,7 @@ def export_cost_grid_for_routing(
         effective_cover.subtract(thresh).max(0).divide(max(1.0, 100.0 - thresh)).multiply(70.0)
     )
     forest_cost = (non_forest_cost.where(effective_cover.gte(thresh), dense_forest_cost)
-                   .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=1024)
+                   .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=65536)
                    .reproject(crs='EPSG:4326', scale=effective_scale)
                    .rename('forest_cost'))
 
@@ -602,7 +602,7 @@ def export_cost_grid_for_routing(
                  .select('occurrence')
                  .clip(clip_region)
                  .unmask(0)
-                 .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=1024)
+                 .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=65536)
                  .reproject(crs='EPSG:4326', scale=effective_scale))
     water_cost = (water_occ.where(water_occ.lt(20), 0)
                   .divide(100.0)
@@ -612,7 +612,7 @@ def export_cost_grid_for_routing(
     # 4. Terrain slope (SRTM DEM)
     dem = ee.Image(SRTM_DEM).clip(corridor.buffer(1000))
     slope_deg = (ee.Terrain.slope(dem)
-                 .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=1024)
+                 .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=65536)
                  .reproject(crs='EPSG:4326', scale=effective_scale)
                  .unmask(0.0)
                  .toFloat()

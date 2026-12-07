@@ -894,13 +894,13 @@ def _compute_route_sync(request: RouteRequest) -> Dict[str, Any]:
     _require_ee()
     direct = compute_direct_route(request.start, request.end)
     distance_km = float(direct["distanceKm"])
-    use_local = bool(request.use_local_routing) and distance_km < 100.0
+    buffer_km = max(10.0, min(40.0, distance_km * 0.2))
 
-    if use_local:
+    if request.use_local_routing:
         cost_grid_data = export_cost_grid_for_routing(
             start=request.start,
             end=request.end,
-            buffer_km=2,
+            buffer_km=buffer_km,
             year=2024,
             tree_cover_threshold=TREE_COVER_THRESHOLD,
             infrastructure_type=request.infrastructure_type,
@@ -923,80 +923,84 @@ def _compute_route_sync(request: RouteRequest) -> Dict[str, Any]:
                 local_result["fallback_reason"],
             )
 
-        direct_forest_ha = compute_forest_crossed_by_line_hansen(
-            direct["geometry"]["coordinates"],
-            FOREST_CORRIDOR_WIDTH_M,
-            2024,
-            TREE_COVER_THRESHOLD,
-        )
-        eco_forest_ha = compute_forest_crossed_by_line_hansen(
-            local_result["geometry"]["coordinates"],
-            FOREST_CORRIDOR_WIDTH_M,
-            2024,
-            TREE_COVER_THRESHOLD,
-        )
-
-        direct_dist = float(direct["distanceKm"])
-        eco_dist = float(local_result["distanceKm"])
-        direct_impact = direct_forest_ha / direct_dist if direct_dist > 0 else 0.0
-        eco_impact = eco_forest_ha / eco_dist if eco_dist > 0 else 0.0
-        savings_percent = (
-            ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100.0)
-            if direct_forest_ha > 0
-            else 0.0
-        )
-
-        alt_routes: List[Dict[str, Any]] = []
-        for alt in local_result.get("alternativeRoutes", []):
-            alt_coords = alt["geometry"]["coordinates"]
-            alt_dist = float(alt.get("distanceKm") or 0.0)
-            alt_forest_ha = compute_forest_crossed_by_line_hansen(
-                alt_coords,
+        if local_method != "local_dijkstra_fallback":
+            direct_forest_ha = compute_forest_crossed_by_line_hansen(
+                direct["geometry"]["coordinates"],
                 FOREST_CORRIDOR_WIDTH_M,
                 2024,
                 TREE_COVER_THRESHOLD,
             )
-            alt_impact = alt_forest_ha / alt_dist if alt_dist > 0 else 0.0
-            alt_entry = dict(alt)
-            alt_entry["forestCrossedHa"] = round(alt_forest_ha, 2)
-            alt_entry["impactScore"] = round(alt_impact, 3)
-            alt_routes.append(alt_entry)
+            eco_forest_ha = compute_forest_crossed_by_line_hansen(
+                local_result["geometry"]["coordinates"],
+                FOREST_CORRIDOR_WIDTH_M,
+                2024,
+                TREE_COVER_THRESHOLD,
+            )
 
-        payload: Dict[str, Any] = {
-            "ecoRoute": {
-                "geometry": local_result["geometry"],
-                "distanceKm": local_result["distanceKm"],
-                "forestCrossedHa": round(eco_forest_ha, 2),
-                "impactScore": round(eco_impact, 3),
-            },
-            "alternativeRoutes": alt_routes,
-            "directRoute": {
-                "geometry": direct["geometry"],
-                "distanceKm": direct["distanceKm"],
-                "forestCrossedHa": round(direct_forest_ha, 2),
-                "impactScore": round(direct_impact, 3),
-            },
-            "comparison": {
-                "eco": {
-                    "distanceKm": local_result["distanceKm"],
+            direct_dist = float(direct["distanceKm"])
+            eco_dist = float(local_result["distanceKm"])
+            eco_geom = local_result["geometry"]
+            if eco_forest_ha > direct_forest_ha or (direct_forest_ha == 0 and eco_dist > direct_dist):
+                eco_geom = direct["geometry"]
+                eco_dist = direct_dist
+                eco_forest_ha = direct_forest_ha
+
+            direct_impact = direct_forest_ha / direct_dist if direct_dist > 0 else 0.0
+            eco_impact = eco_forest_ha / eco_dist if eco_dist > 0 else 0.0
+            savings_percent = (
+                ((direct_forest_ha - eco_forest_ha) / direct_forest_ha * 100.0)
+                if direct_forest_ha > 0
+                else 0.0
+            )
+
+            alt_routes: List[Dict[str, Any]] = []
+            for alt in local_result.get("alternativeRoutes", []):
+                alt_coords = alt["geometry"]["coordinates"]
+                alt_dist = float(alt.get("distanceKm") or 0.0)
+                alt_forest_ha = compute_forest_crossed_by_line_hansen(
+                    alt_coords,
+                    FOREST_CORRIDOR_WIDTH_M,
+                    2024,
+                    TREE_COVER_THRESHOLD,
+                )
+                alt_impact = alt_forest_ha / alt_dist if alt_dist > 0 else 0.0
+                alt_entry = dict(alt)
+                alt_entry["forestCrossedHa"] = round(alt_forest_ha, 2)
+                alt_entry["impactScore"] = round(alt_impact, 3)
+                alt_routes.append(alt_entry)
+
+            return {
+                "ecoRoute": {
+                    "geometry": eco_geom,
+                    "distanceKm": eco_dist,
                     "forestCrossedHa": round(eco_forest_ha, 2),
                     "impactScore": round(eco_impact, 3),
                 },
-                "direct": {
+                "alternativeRoutes": alt_routes,
+                "directRoute": {
+                    "geometry": direct["geometry"],
                     "distanceKm": direct["distanceKm"],
                     "forestCrossedHa": round(direct_forest_ha, 2),
                     "impactScore": round(direct_impact, 3),
                 },
-                "savings": {
-                    "forestHa": round(direct_forest_ha - eco_forest_ha, 2),
-                    "percentReduction": round(savings_percent, 1),
+                "comparison": {
+                    "eco": {
+                        "distanceKm": eco_dist,
+                        "forestCrossedHa": round(eco_forest_ha, 2),
+                        "impactScore": round(eco_impact, 3),
+                    },
+                    "direct": {
+                        "distanceKm": direct["distanceKm"],
+                        "forestCrossedHa": round(direct_forest_ha, 2),
+                        "impactScore": round(direct_impact, 3),
+                    },
+                    "savings": {
+                        "forestHa": round(direct_forest_ha - eco_forest_ha, 2),
+                        "percentReduction": round(savings_percent, 1),
+                    },
                 },
-            },
-            "method": local_method,
-        }
-        if local_method == "local_dijkstra_fallback":
-            payload["fallback_reason"] = "Local path solver fell back to direct alignment."
-        return payload
+                "method": local_method,
+            }
 
     result = generate_alternative_routes_gee(
         start=request.start,

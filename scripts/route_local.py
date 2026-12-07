@@ -190,8 +190,11 @@ def create_cost_grid_from_gee(
 
     if est_pixels > max_pixels:
         scale_factor = math.sqrt(est_pixels / max_pixels)
-        effective_scale = min(500, int(math.ceil(scale * scale_factor * 1.1)))
-        cost_image = cost_image.reproject(crs=crs, scale=effective_scale)
+        effective_scale = min(2000, int(math.ceil(scale * scale_factor * 1.1)))
+        cost_image = cost_image.reduceResolution(
+            reducer=ee.Reducer.mean(),
+            maxPixels=65536
+        ).reproject(crs=crs, scale=effective_scale)
 
     # Single sampleRectangle call retrieves all bands ('cost' and optional 'slope')
     sampled = cost_image.sampleRectangle(
