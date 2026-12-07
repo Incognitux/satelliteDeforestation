@@ -347,9 +347,8 @@ async function showLeftPane(type, feature) {
   pane.classList.remove('hidden');
   state.ui.leftPaneOpen = true;
 
-  // Start async metrics job (with region info for cache lookup)
+  // Start async metrics job (region_type + region_name hits cache; no geometry needed)
   try {
-    const geometry = feature.geometry;
     const regionType = type === 'state' ? 'state' : 'district';
     const stateName = type === 'district' ? state.ui.selectedState?.feature?.properties?.ADM1_NAME : null;
 
@@ -357,7 +356,7 @@ async function showLeftPane(type, feature) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        geometry: geometry,
+        // Omit geometry: backend resolves from DB cache for named regions (avoids 500KB payload limit)
         year_start: 2015,
         year_end: 2024,
         region_type: regionType,
@@ -483,8 +482,6 @@ function renderMetrics(container, metrics, regionName) {
 
     try {
       const isState = !!state.ui.selectedState;
-      const geometry = isState ? state.ui.selectedState?.feature?.geometry :
-                                 state.ui.selectedDistrict?.feature?.geometry;
       const name = isState ? state.ui.selectedState?.feature?.properties?.ADM1_NAME :
                            state.ui.selectedDistrict?.feature?.properties?.ADM2_NAME;
       const regionType = isState ? 'state' : 'district';
@@ -504,7 +501,7 @@ function renderMetrics(container, metrics, regionName) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          geometry: geometry,
+          // Omit geometry: backend resolves from DB cache for named regions (avoids 500KB payload limit)
           year_start: yearStart,
           year_end: yearEnd,
           region_type: regionType,
