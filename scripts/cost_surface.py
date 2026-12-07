@@ -187,6 +187,33 @@ def create_slope_cost_surface(
     return cast(ee.Image, slope_normalized.multiply(max_slope_cost).rename('slope_cost'))
 
 
+def create_terrain_baseline_cost_surface(
+    region: Optional[ee.Geometry] = None,
+    slope_weight: float = 0.5,
+    max_slope_cost: float = 10.0
+) -> ee.Image:
+    """
+    Create a terrain-only baseline cost surface (B1: Fastest preset, ignores ecology).
+
+    Computes `1.0 + slope_weight * slope_cost` everywhere using SRTM terrain slope,
+    excluding forest cover, protected areas, and water penalties.
+
+    Args:
+        region: Region of interest (defaults to India)
+        slope_weight: Weight multiplier applied to slope cost
+        max_slope_cost: Maximum additional cost at >= 45 degree slopes
+
+    Returns:
+        ee.Image with single band 'cost'
+    """
+    if region is None:
+        region = get_india_geometry()
+
+    slope_cost = create_slope_cost_surface(region=region, max_slope_cost=max_slope_cost)
+    baseline = ee.Image.constant(1.0).add(slope_cost.multiply(slope_weight)).rename('cost')
+    return cast(ee.Image, baseline)
+
+
 def create_composite_cost_surface(
     year: int = 2024,
     region: Optional[ee.Geometry] = None,
@@ -291,3 +318,4 @@ if __name__ == '__main__':
 
     url = get_cost_surface_tile_url(cost)
     print(f"Tile URL: {url}")
+

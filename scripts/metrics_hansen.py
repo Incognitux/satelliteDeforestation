@@ -511,7 +511,8 @@ def export_cost_grid_for_routing(
     infrastructure_type: str = "road",
     region: Optional[ee.Geometry] = None,
     routing_scale: int = 100,
-    include_slope: bool = True
+    include_slope: bool = True,
+    include_components: bool = False
 ) -> Dict[str, Any]:
     """
     Prepare a multi-factor, multi-band GEE cost grid for local Dijkstra/A* routing.
@@ -521,11 +522,17 @@ def export_cost_grid_for_routing(
        loss up to `year` and gain for `year >= 2012`)
     2. Protected area penalty from WDPA (`WCMC/WDPA/current/polygons`)
     3. Water/river crossing penalty from JRC Global Surface Water (`JRC/GSW1_4/GlobalSurfaceWater`)
-    4. Terrain slope penalty from SRTM (`USGS/SRTMGL1_003`) for both road and rail/railway
+    4. Terrain slope penalty from SRTM (`USGS/SRTMGL1_003`) for road, rail, pipeline, and transmission
 
-    When `include_slope=True` (default), exports a two-band image (`['cost', 'slope']`)
-    so `route_local.create_cost_grid_from_gee` pulls both arrays in a single
-    `sampleRectangle` round-trip and can enforce `max_gradient_deg` locally.
+    When `include_slope=True` (default) and `include_components=False`, exports a
+    two-band image (`['cost', 'slope']`) so `route_local.create_cost_grid_from_gee`
+    pulls both arrays in a single `sampleRectangle` round-trip.
+    When `include_components=True`, exports a five-band image
+    (`['cost', 'slope', 'forest_cost', 'protected_cost', 'water_cost']` when
+    `include_slope=True`), where `'forest_cost'` is excess forest cost `>= 0`
+    (`forest_cost - 1.0`) so `1.0 + forest_weight * forest_cost +
+    protected_weight * protected_cost + river_weight * water_cost + slope_penalty`
+    composes cleanly without double-counting the 1.0 baseline.
 
     Args:
         start: [lon, lat] start point
@@ -533,10 +540,12 @@ def export_cost_grid_for_routing(
         buffer_km: Corridor half-width around line (km, default 5.0; auto-scales under 262k px)
         year: Target year for forest cover (2000-2024)
         tree_cover_threshold: Canopy % threshold defining dense forest (default 30%)
-        infrastructure_type: "road", "rail", or "railway"
+        infrastructure_type: "road", "rail", "railway", "pipeline", or "transmission"
         region: Optional GEE region
         routing_scale: Target resolution in meters (auto-scaled if corridor > 220k pixels)
         include_slope: Include `'slope'` band (degrees) alongside `'cost'`
+        include_components: Include `'forest_cost'` (excess >= 0), `'protected_cost'`,
+            and `'water_cost'` bands for local preset/weight recomposition
 
     Returns:
         Dict with lazy `cost_image`, `corridor_geometry`, `bounds`, `crs`, `transform`,
@@ -632,7 +641,24 @@ def export_cost_grid_for_routing(
                   .unmask(1.0)
                   .rename('cost'))
 
-    export_image = ee.Image.cat([total_cost, slope_deg]) if include_slope else total_cost
+    bands_to_export: List[ee.Image] = [total_cost]
+    if include_slope:
+        bands_to_export.append(slope_deg)
+    if include_components:
+        # Excess forest cost >= 0 (base 1.0 subtracted) so weights compose without double-counting
+        forest_excess_cost = (forest_cost
+                              .subtract(1.0)
+                              .max(0.0)
+                              .toFloat()
+                              .unmask(0.0)
+                              .rename('forest_cost'))
+        bands_to_export.extend([
+            forest_excess_cost,
+            protected_cost.toFloat().unmask(0.0).rename('protected_cost'),
+            water_cost.toFloat().unmask(0.0).rename('water_cost'),
+        ])
+
+    export_image = ee.Image.cat(bands_to_export) if len(bands_to_export) > 1 else total_cost
 
     return {
         'cost_image': export_image,
@@ -646,5 +672,7 @@ def export_cost_grid_for_routing(
         'end': end,
         'infrastructure_type': infrastructure_type,
         'buffer_km': effective_buffer_km,
-        'includes_slope': include_slope
+        'includes_slope': include_slope,
+        'includes_components': include_components
     }
+

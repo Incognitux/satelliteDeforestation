@@ -36,6 +36,18 @@ class TestCostSurface(unittest.TestCase):
         self.assertEqual(water_img.bands, ["water_cost"])
         self.assertEqual(pa_img.bands, ["protected_cost"])
 
+    def test_terrain_baseline_cost_surface(self) -> None:
+        mock_ee = MockEEModule()
+        region = mock_ee.Geometry.Rectangle([77.0, 20.0, 77.5, 20.5])
+
+        with patch.object(cost_surface, "ee", mock_ee):
+            baseline = cost_surface.create_terrain_baseline_cost_surface(
+                region=region, slope_weight=0.5, max_slope_cost=10.0
+            )
+
+        self.assertEqual(baseline.bands, ["cost"])
+        self.assertEqual(mock_ee.tracker.get_info_calls, 0)
+
     def test_composite_cost_surface_and_tile_url(self) -> None:
         mock_ee = MockEEModule()
         region = mock_ee.Geometry.Rectangle([77.0, 20.0, 77.5, 20.5])

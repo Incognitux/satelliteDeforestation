@@ -17,7 +17,7 @@ import os
 import ee
 import json
 import math
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, cast
 
 from metrics import compute_forest_crossed_by_line, INDIA_BOUNDS
 from metrics_hansen import compute_forest_crossed_by_line_hansen, DEFAULT_TREE_COVER_THRESHOLD
@@ -53,7 +53,7 @@ def compute_direct_route(start: List[float], end: List[float]) -> Dict[str, Any]
     res = ee.Dictionary({
         'distance_km': line.length().divide(1000),
         'geometry': line
-    }).getInfo()
+    }).getInfo() or {}
 
     return {
         'geometry': res['geometry'],
@@ -108,7 +108,7 @@ def create_detour_route(
             maxPixels=1e6,
             bestEffort=True
         ).get('cost')
-    }).getInfo()
+    }).getInfo() or {}
 
     mid_coords = init_stats['mid_coords']
     mid_lon, mid_lat = float(mid_coords[0]), float(mid_coords[1])
@@ -246,7 +246,7 @@ def _build_gee_cost_surface(
         slope_cost = create_slope_cost_surface(max_slope_cost=15.0)
         return forest_cost.add(slope_cost.multiply(0.5)).rename('cost')
     if cost_weights:
-        return create_composite_cost_surface(year, weights=cost_weights).select([0]).rename('cost')
+        return cast(ee.Image, create_composite_cost_surface(year, weights=cost_weights).select([0]).rename('cost'))
     return create_forest_cost_surface(year)
 
 

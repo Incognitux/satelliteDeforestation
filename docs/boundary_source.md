@@ -20,7 +20,7 @@ ForestWatch supports two boundary modes for corridor impact and clearing-complia
      - `500 m` (narrow / urban-constrained screening)
      - `1000 m` (**default** fallback buffer for route screening)
      - `2000 m` (wide screening corridor; note: currently used as `FOREST_CORRIDOR_WIDTH_M = 2000` in `webmap/backend/main.py` and `scripts/route_local.py` to ensure pixel coverage at 30 m Hansen GFC scale)
-   - Note: Engineering right-of-way (RoW) widths in `RoutingConfig` (`scripts/route_local.py`, `webmap/backend/main.py:413`) remain separate (`60 m` for road, `30 m` for rail) and do not replace the compliance/screening boundary width.
+   - Note: Engineering right-of-way (RoW) widths in `RoutingConfig` (`INFRASTRUCTURE_CONFIGS` in `scripts/route_local.py`) remain separate (`60 m` for road, `30 m` for rail, `20 m` for pipeline, `40 m` for transmission) and do not replace the compliance/screening boundary width.
 
 ### Required Run Metadata
 
@@ -66,4 +66,4 @@ All outputs, API payloads, map tooltips, and exported reports derived from bound
 
 - **Official MoEFCC / State Forest Boundary Ingestion Format:** Confirm accepted schema/CRS for user-uploaded `approved_boundary` GeoJSON/Shapefile inputs.
 - **India National Map Boundary Source (Disputed Areas):** `webmap/backend/main.py` currently uses `FAO/GAUL/2025/level1` and `FAO/GAUL/2025/level2` for states/districts. International datasets may differ from Survey of India boundaries in disputed regions; team sign-off is required before publishing any public-facing national map.
-- **Standardizing Corridor Buffer vs. Screening Buffer:** Align `FOREST_CORRIDOR_WIDTH_M = 2000` (`webmap/backend/main.py:50`) with the configurable `500 m` / `1000 m` (default) / `2000 m` fallback selector in the route/compliance API.
+- **Standardizing Corridor Buffer vs. Screening Buffer:** Align `FOREST_CORRIDOR_WIDTH_M = 2000` (`webmap/backend/main.py:105`) with the configurable `500 m` / `1000 m` (default) / `2000 m` fallback selector in the route/compliance API.

@@ -19,15 +19,18 @@ Pinned Dataset & Target (AGENTS.md & docs/accuracy.md):
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 # Pinned dataset & accuracy target
 HANSEN_GFC = "UMD/hansen/global_forest_change_2025_v1_13"
+INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]  # [west, south, east, north]
 DEFAULT_CRS = "EPSG:4326"
 DEFAULT_SCALE_M = 30
 TARGET_OVERALL_ACCURACY = 0.80
 HANSEN_MIN_YEAR = 2000
 HANSEN_MAX_YEAR = 2024
+GAIN_APPLICATION_START_YEAR = 2012  # Hansen cumulative gain is not annual; apply only from 2012+
 
 
 def compute_confusion_matrix(
@@ -123,6 +126,101 @@ def compute_confusion_matrix(
     }
 
 
+def _validate_lon_lat_in_india(
+    lon_raw: Any,
+    lat_raw: Any,
+    label: str = "sample",
+) -> List[float]:
+    """Validate finite numeric [lon, lat] within India bounds."""
+    if isinstance(lon_raw, bool) or isinstance(lat_raw, bool):
+        raise ValueError(f"{label} coordinates must be numeric.")
+    try:
+        lon = float(lon_raw)
+        lat = float(lat_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} coordinates must be numeric.") from exc
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        raise ValueError(f"{label} coordinates must be finite numbers.")
+    if (
+        lon < INDIA_BOUNDS[0]
+        or lon > INDIA_BOUNDS[2]
+        or lat < INDIA_BOUNDS[1]
+        or lat > INDIA_BOUNDS[3]
+    ):
+        raise ValueError(f"{label} must fall within India bounds {INDIA_BOUNDS}.")
+    return [lon, lat]
+
+
+def _validate_coord_array(coords: Any, label: str, depth: int = 0) -> int:
+    """Recursively validate GeoJSON coordinate arrays against India bounds."""
+    if depth > 6:
+        raise ValueError("GeoJSON coordinate nesting exceeds maximum depth.")
+    if not isinstance(coords, (list, tuple)):
+        raise ValueError(f"{label} coordinates must be arrays.")
+    if not coords:
+        return 0
+    first = coords[0]
+    if isinstance(first, (int, float)) and not isinstance(first, bool):
+        if len(coords) < 2:
+            raise ValueError(f"{label} coordinate position must have at least [lon, lat].")
+        _validate_lon_lat_in_india(coords[0], coords[1], label=label)
+        return 1
+    count = 0
+    for item in coords:
+        count += _validate_coord_array(item, label=label, depth=depth + 1)
+    return count
+
+
+def _validate_geojson_geometry_in_india(
+    geom: Any,
+    label: str = "geometry",
+    depth: int = 0,
+) -> None:
+    """Validate a GeoJSON Geometry dict has finite coordinates inside India bounds."""
+    if depth > 8:
+        raise ValueError("GeoJSON structure nesting exceeds maximum depth.")
+    if not isinstance(geom, dict):
+        raise ValueError(f"{label} must be a GeoJSON geometry object.")
+    gtype = geom.get("type")
+    if gtype == "GeometryCollection":
+        geoms = geom.get("geometries")
+        if not isinstance(geoms, list) or not geoms:
+            raise ValueError(f"{label} GeometryCollection must contain at least one geometry.")
+        for child in geoms:
+            _validate_geojson_geometry_in_india(child, label=label, depth=depth + 1)
+        return
+    if "coordinates" not in geom:
+        raise ValueError(f"{label} must contain 'coordinates'.")
+    count = _validate_coord_array(geom["coordinates"], label=label)
+    if count == 0:
+        raise ValueError(f"{label} must contain at least one coordinate.")
+
+
+def _validate_common_params(
+    year: int,
+    tree_cover_threshold: int,
+    label_property: str,
+    scale: int,
+) -> None:
+    """Validate common accuracy assessment parameters."""
+    if year < HANSEN_MIN_YEAR or year > HANSEN_MAX_YEAR:
+        raise ValueError(
+            f"year must be within [{HANSEN_MIN_YEAR}, {HANSEN_MAX_YEAR}], got {year}"
+        )
+    if not (0 <= tree_cover_threshold <= 100):
+        raise ValueError(
+            f"tree_cover_threshold must be within [0, 100], got {tree_cover_threshold}"
+        )
+    if not isinstance(label_property, str) or not label_property.strip():
+        raise ValueError("label_property must be a non-empty string.")
+    if label_property == "predicted_label":
+        raise ValueError(
+            "label_property cannot be 'predicted_label' (reserved output band name)."
+        )
+    if scale <= 0:
+        raise ValueError(f"scale must be positive, got {scale}")
+
+
 def _to_geojson_feature_collection(
     samples: Any,
     label_property: str = "label",
@@ -136,6 +234,12 @@ def _to_geojson_feature_collection(
             raise ValueError(
                 "reference_samples FeatureCollection is empty; real GPS ground-truth "
                 "samples are required for accuracy assessment."
+            )
+        for idx, feat in enumerate(features):
+            if not isinstance(feat, dict):
+                raise ValueError(f"Feature at index {idx} must be a GeoJSON Feature object.")
+            _validate_geojson_geometry_in_india(
+                feat.get("geometry"), label=f"reference_samples[{idx}]"
             )
         return samples
 
@@ -152,13 +256,22 @@ def _to_geojson_feature_collection(
                     "When converting sample records for GEE sampling, each sample must be a dict."
                 )
             if item.get("type") == "Feature":
+                _validate_geojson_geometry_in_india(
+                    item.get("geometry"), label=f"reference_samples[{idx}]"
+                )
                 features.append(item)
                 continue
             if "geometry" in item:
                 geom = item["geometry"]
+                _validate_geojson_geometry_in_india(
+                    geom, label=f"reference_samples[{idx}]"
+                )
                 props = {k: v for k, v in item.items() if k != "geometry"}
             elif "lon" in item and "lat" in item:
-                geom = {"type": "Point", "coordinates": [float(item["lon"]), float(item["lat"])]}
+                coords = _validate_lon_lat_in_india(
+                    item["lon"], item["lat"], label=f"reference_samples[{idx}]"
+                )
+                geom = {"type": "Point", "coordinates": coords}
                 props = {k: v for k, v in item.items() if k not in ("lon", "lat")}
             else:
                 raise ValueError(
@@ -197,10 +310,12 @@ def extract_predictions_from_gee(
         Dict with yPred, yTrue (if label_property present), sampledCount, year,
         treeCoverThreshold, crs, and resolutionM.
     """
-    if year < HANSEN_MIN_YEAR or year > HANSEN_MAX_YEAR:
-        raise ValueError(
-            f"year must be within [{HANSEN_MIN_YEAR}, {HANSEN_MAX_YEAR}], got {year}"
-        )
+    _validate_common_params(
+        year=year,
+        tree_cover_threshold=tree_cover_threshold,
+        label_property=label_property,
+        scale=scale,
+    )
 
     fc_dict = _to_geojson_feature_collection(samples_geojson, label_property=label_property)
 
@@ -225,7 +340,9 @@ def extract_predictions_from_gee(
             .And(lossyear.gt(0))
             .And(lossyear.lte(year - 2000))
         )
-        forest_mask = forest_2000.And(loss_up_to.Not()).Or(hansen.select("gain"))
+        forest_mask = forest_2000.And(loss_up_to.Not())
+        if year >= GAIN_APPLICATION_START_YEAR:
+            forest_mask = forest_mask.Or(hansen.select("gain"))
 
     predicted_img = forest_mask.byte().rename("predicted_label")
     sampled = predicted_img.sampleRegions(
@@ -350,6 +467,12 @@ def evaluate_accuracy_metrics(
     Raises:
         ValueError: Explicitly raised if reference_samples is empty or lacks predictions.
     """
+    _validate_common_params(
+        year=year,
+        tree_cover_threshold=tree_cover_threshold,
+        label_property=label_property,
+        scale=scale,
+    )
     if reference_samples is None:
         raise ValueError(
             "reference_samples cannot be None or empty; real ground-truth samples "
@@ -363,6 +486,13 @@ def evaluate_accuracy_metrics(
         )
 
     if predicted_labels is not None:
+        if isinstance(reference_samples, dict):
+            _to_geojson_feature_collection(reference_samples, label_property=label_property)
+        elif isinstance(reference_samples, (list, tuple)) and all(
+            isinstance(x, dict) and ("geometry" in x or ("lon" in x and "lat" in x))
+            for x in reference_samples
+        ):
+            _to_geojson_feature_collection(reference_samples, label_property=label_property)
         y_pred = list(predicted_labels)
         source = "local_predictions"
     else:

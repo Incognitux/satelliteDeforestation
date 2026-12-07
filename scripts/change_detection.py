@@ -70,7 +70,8 @@ def _validate_india_bounds(ee_geom: ee.Geometry) -> None:
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
     if (
-        min(lons) < INDIA_BOUNDS[0]
+        not all(math.isfinite(v) for v in lons + lats)
+        or min(lons) < INDIA_BOUNDS[0]
         or max(lons) > INDIA_BOUNDS[2]
         or min(lats) < INDIA_BOUNDS[1]
         or max(lats) > INDIA_BOUNDS[3]
@@ -174,6 +175,18 @@ def build_change_mask_image(
     if year_before < S2_MIN_YEAR:
         raise ValueError(
             f"year_before must be >= {S2_MIN_YEAR} for Sentinel-2, got {year_before}"
+        )
+    if year_after > HANSEN_MAX_YEAR:
+        raise ValueError(
+            f"year_after must be <= {HANSEN_MAX_YEAR} for Hansen GFC, got {year_after}"
+        )
+    if not (0 <= tree_cover_threshold <= 100):
+        raise ValueError(
+            f"tree_cover_threshold must be within [0, 100], got {tree_cover_threshold}"
+        )
+    if not math.isfinite(ndvi_drop_threshold) or not (0.0 <= ndvi_drop_threshold <= 1.0):
+        raise ValueError(
+            f"ndvi_drop_threshold must be finite and within [0.0, 1.0], got {ndvi_drop_threshold}"
         )
 
     ee_geom = _coerce_ee_geometry(geometry)
@@ -307,6 +320,19 @@ def detect_forest_change(
         Dict with clearingAreaHa, linearClearingHa, patchCount, linearPatchCount,
         crs, resolutionM, yearBefore, yearAfter, clearingsGeoJson, and dataset metadata.
     """
+    if scale <= 0:
+        raise ValueError(f"scale must be positive, got {scale}")
+    if max_features < 1:
+        raise ValueError(f"max_features must be >= 1, got {max_features}")
+    if not (0 <= tree_cover_threshold <= 100):
+        raise ValueError(
+            f"tree_cover_threshold must be within [0, 100], got {tree_cover_threshold}"
+        )
+    if year_after > HANSEN_MAX_YEAR:
+        raise ValueError(
+            f"year_after must be <= {HANSEN_MAX_YEAR} for Hansen GFC, got {year_after}"
+        )
+
     ee_geom = _coerce_ee_geometry(geometry)
     _validate_india_bounds(ee_geom)
 
@@ -397,6 +423,7 @@ def get_change_tile_url(
         Tile URL template string containing '{z}/{x}/{y}' and token.
     """
     ee_geom = _coerce_ee_geometry(geometry)
+    _validate_india_bounds(ee_geom)
     clearing_img = build_change_mask_image(
         geometry=ee_geom,
         year_before=year_before,

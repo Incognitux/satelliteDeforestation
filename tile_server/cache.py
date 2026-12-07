@@ -55,6 +55,7 @@ class TTLCache(Generic[K, V]):
         self._lock = threading.RLock()
         self._entries: OrderedDict[K, _CacheEntry[V]] = OrderedDict()
         self._inflight_locks: Dict[K, threading.Lock] = {}
+        self._inflight_waiters: Dict[K, int] = {}
         self._total_bytes = 0
 
         self._hits = 0
@@ -133,21 +134,35 @@ class TTLCache(Generic[K, V]):
             return cached
 
         with self._lock:
-            key_lock = self._inflight_locks.setdefault(key, threading.Lock())
+            key_lock = self._inflight_locks.get(key)
+            if key_lock is None:
+                key_lock = threading.Lock()
+                self._inflight_locks[key] = key_lock
+            self._inflight_waiters[key] = self._inflight_waiters.get(key, 0) + 1
 
-        with key_lock:
-            # Double-check after acquiring per-key lock; another thread may have populated it.
-            now = self._clock()
+        try:
+            with key_lock:
+                # Double-check after acquiring per-key lock; another thread may have populated it.
+                now = self._clock()
+                with self._lock:
+                    entry = self._entries.get(key)
+                    if entry is not None and not self._is_expired(entry, now):
+                        self._entries.move_to_end(key)
+                        self._hits += 1
+                        return entry.value
+
+                value = factory()
+                size_bytes = size_fn(value) if size_fn is not None else 0
+                return self.set(key, value, ttl_seconds=ttl_seconds, size_bytes=size_bytes)
+        finally:
             with self._lock:
-                entry = self._entries.get(key)
-                if entry is not None and not self._is_expired(entry, now):
-                    self._entries.move_to_end(key)
-                    self._hits += 1
-                    return entry.value
-
-            value = factory()
-            size_bytes = size_fn(value) if size_fn is not None else 0
-            return self.set(key, value, ttl_seconds=ttl_seconds, size_bytes=size_bytes)
+                remaining = self._inflight_waiters.get(key, 0) - 1
+                if remaining <= 0:
+                    self._inflight_waiters.pop(key, None)
+                    if self._inflight_locks.get(key) is key_lock:
+                        self._inflight_locks.pop(key, None)
+                else:
+                    self._inflight_waiters[key] = remaining
 
     def invalidate(self, key: K) -> bool:
         """Remove a single key from the cache. Returns True if it existed."""

@@ -801,6 +801,10 @@ class MockEEModule:
                 return _Geometry({"type": "Point", "coordinates": coords})
 
             @staticmethod
+            def MultiPoint(coords: Any, proj: Any = None) -> MockGeometry:
+                return _Geometry({"type": "MultiPoint", "coordinates": coords}, proj=proj)
+
+            @staticmethod
             def Polygon(coords: Any, proj: Any = None, geodesic: Any = None) -> MockGeometry:
                 return _Geometry({"type": "Polygon", "coordinates": coords})
 

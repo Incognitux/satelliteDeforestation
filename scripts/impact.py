@@ -22,6 +22,7 @@ Domain Rules:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 import ee
@@ -37,6 +38,7 @@ DEFAULT_CRS = "EPSG:4326"
 DEFAULT_SCALE_M = 30
 HANSEN_MIN_YEAR = 2000
 HANSEN_MAX_YEAR = 2024
+MAX_CORRIDOR_WIDTH_M = 50000.0
 
 
 def _coerce_ee_geometry(geometry: Any) -> ee.Geometry:
@@ -68,12 +70,41 @@ def _validate_india_bounds(ee_geom: ee.Geometry) -> None:
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
     if (
-        min(lons) < INDIA_BOUNDS[0]
+        not all(math.isfinite(v) for v in lons + lats)
+        or min(lons) < INDIA_BOUNDS[0]
         or max(lons) > INDIA_BOUNDS[2]
         or min(lats) < INDIA_BOUNDS[1]
         or max(lats) > INDIA_BOUNDS[3]
     ):
         raise ValueError(f"Geometry must be within India bounds {INDIA_BOUNDS}")
+
+
+def _validate_route_coords_in_india(route_coords: List[List[float]]) -> List[List[float]]:
+    """Validate route_coords has >= 2 finite [lon, lat] pairs inside India bounds."""
+    if len(route_coords) < 2:
+        raise ValueError("route_coords must contain at least 2 [lon, lat] points")
+    cleaned: List[List[float]] = []
+    for idx, pt in enumerate(route_coords):
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError(f"route_coords[{idx}] must be a 2-element [lon, lat] pair")
+        if isinstance(pt[0], bool) or isinstance(pt[1], bool):
+            raise ValueError(f"route_coords[{idx}] coordinates must be numeric")
+        try:
+            lon = float(pt[0])
+            lat = float(pt[1])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"route_coords[{idx}] coordinates must be numeric") from exc
+        if not (math.isfinite(lon) and math.isfinite(lat)):
+            raise ValueError(f"route_coords[{idx}] coordinates must be finite numbers")
+        if (
+            lon < INDIA_BOUNDS[0]
+            or lon > INDIA_BOUNDS[2]
+            or lat < INDIA_BOUNDS[1]
+            or lat > INDIA_BOUNDS[3]
+        ):
+            raise ValueError(f"route_coords[{idx}] must be within India bounds {INDIA_BOUNDS}")
+        cleaned.append([lon, lat])
+    return cleaned
 
 
 def _build_forest_mask(
@@ -268,14 +299,26 @@ def assess_ecological_impact(
         raise ValueError(
             f"year_before ({year_before}) must be strictly less than year_after ({year_after})"
         )
-    if corridor_width_m <= 0:
-        raise ValueError(f"corridor_width_m must be positive, got {corridor_width_m}")
+    if (
+        not math.isfinite(corridor_width_m)
+        or corridor_width_m <= 0
+        or corridor_width_m > MAX_CORRIDOR_WIDTH_M
+    ):
+        raise ValueError(
+            f"corridor_width_m must be finite and within (0, {MAX_CORRIDOR_WIDTH_M}], "
+            f"got {corridor_width_m}"
+        )
+    if scale <= 0:
+        raise ValueError(f"scale must be positive, got {scale}")
+    if not (0 <= tree_cover_threshold <= 100):
+        raise ValueError(
+            f"tree_cover_threshold must be within [0, 100], got {tree_cover_threshold}"
+        )
 
     corridor_geom: Optional[ee.Geometry] = None
     if route_coords is not None:
-        if len(route_coords) < 2:
-            raise ValueError("route_coords must contain at least 2 [lon, lat] points")
-        corridor_geom = ee.Geometry.LineString(route_coords).buffer(float(corridor_width_m))
+        validated_coords = _validate_route_coords_in_india(route_coords)
+        corridor_geom = ee.Geometry.LineString(validated_coords).buffer(float(corridor_width_m))
 
     if aoi_geometry is not None:
         analysis_geom = _coerce_ee_geometry(aoi_geometry)

@@ -2,13 +2,13 @@
 
 An interactive web application for monitoring forest cover in India and generating eco-friendly infrastructure routes using Hansen Global Forest Change and Sentinel-2 imagery via Google Earth Engine (GEE).
 
-> **Canonical task tracker:** See [`tasks.md`](tasks.md) for current task status, blockers, and technical debt.
+> **Canonical task tracker:** See [`TASKS.md`](TASKS.md) for current task status, blockers, and technical debt.
 
 ## Features
 
 - **India Forest Cover Map** — Hansen GFC v1.13 (`30%` canopy threshold, 30 m resolution, `2000–2024`) served via a server-side PNG tile proxy (`tile_server/cache.py`, no raw GEE tokens exposed)
 - **State & District Metrics** — FAO GAUL 2025 Level 1 & Level 2 boundaries, search, forest area (hectares), cover %, annual loss, and 10-year trend (`2015–2024` default)
-- **Composite Cost Surface (M3) & Eco-Friendly Route Finder (C4)** — Multi-factor cost surface combining Hansen canopy cover, historical loss, WDPA protected areas, JRC surface water, and SRTM terrain slope; runs local Dijkstra/A* with road/rail engineering constraints and distinct alternative routes (`< 100 km`), with GEE detour fallback (`>= 100 km`)
+- **Composite Cost Surface (M3) & Eco-Friendly Route Comparison (C4, Phases 10–14)** — Multi-factor cost surface combining Hansen canopy cover, historical loss, WDPA protected areas, JRC surface water, and SRTM terrain slope; single-fetch 5-band corridor grid (`cost`, `slope`, `forest_cost`, `protected_cost`, `water_cost`) supports `road`, `rail` (`railway`), `pipeline`, and `transmission` constraints, local 3-preset comparison (`Fastest (Terrain Only)`, `Balanced (Recommended)`, `Greenest (Forest Avoidance)`), Pareto trade-off sweep + automatic knee selection, forest-crossing segment overlays (`< 100 km`), and GEE detour fallback (`>= 100 km`)
 - **Two-Year Change Detection (C1)** — Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`, 10 m) + Hansen GFC clearing and linear road-like patch detection
 - **Boundary Compliance Screening (C2)** — Compares detected clearings against an official `approved_boundary` GeoJSON or a symmetric `buffer_fallback` (`500 m`, `1000 m` default, or `2000 m`), explicitly recording `boundary_source` and framing flags strictly as evidence for field/regulatory review
 - **Ecological Impact & Fragmentation (C3)** — Computes forest area lost (ha), `connectedComponents` fragmentation indicators, WDPA protected areas & RESOLVE ecoregions crossed, and a composite ecological risk score (`0–100`)
@@ -50,14 +50,14 @@ An interactive web application for monitoring forest cover in India and generati
 ├── notebooks/                  # Exploration notebooks (outputs kept cleared)
 ├── docs/                       # Decisions, setup, boundary rules, local steps, CLI reference
 ├── init.py                     # Interactive Earth Engine OAuth helper (requires EE_PROJECT)
-└── tasks.md                    # Canonical project task tracker
+└── TASKS.md                    # Canonical project task tracker
 ```
 
 ## Quick Start
 
 ### Prerequisites
 
-- Python `3.10+` (CI pinned to Python `3.14`; tested on Python `3.14.3`)
+- Python `3.10+` (tested on Python `3.14.3`)
 - Google Cloud Project with the Earth Engine API enabled
 - Earth Engine user OAuth credentials or a Google Cloud service account key
 
@@ -126,24 +126,27 @@ Navigate to **http://localhost:8000**.
 
 *(For auto-reload during development: `python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload`.)*
 
-### 5. Run Offline Tests & CI Checks
+### 5. Run Offline Tests & Quality Checks
 
 ```bash
-# Offline unit & ASGI security/performance tests (41 tests, mocked GEE)
+# Offline unit, calibration, harness & ASGI security/performance tests (mocked GEE)
 python -m unittest discover -s tests -v
 
-# CI lint, type-check, bytecode, and frontend syntax gates
+# Live GEE calibration & headless screenshot runner (requires EE_PROJECT; use --mode offline-check without GEE)
+python scripts/verify_live_gee_and_screenshots.py --mode offline-check
+
+# Local lint, type-check, bytecode, and frontend syntax checks
 ruff check .
-mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py scripts/verify_live_gee_and_screenshots.py scripts/route.py scripts/route_local.py tile_server --ignore-missing-imports
 python -m compileall -q scripts tile_server webmap/backend init.py tests
 node --check webmap/frontend/app.js
 ```
 
 ## Security & Performance Architecture
 
-- **API Hardening (`webmap/backend/main.py`):** Explicit CORS origin allowlist (`FORESTWATCH_CORS_ORIGINS`, `allow_credentials=False`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, sanitized HTTP 500/job errors, India bounds (`[68.0, 6.0, 98.0, 38.0]`) and `500 KB` GeoJSON payload limits, and a thread-safe bounded async job store (`MAX_JOBS=500`, `3600s` TTL).
-- **Zero Client-Side GEE Token Exposure:** Tile endpoints proxy PNG bytes server-side via `TileServerCache` (`tile_server/cache.py`: 45-min `MapIdCache` with single-flight coalescing + 60-min `TileByteCache` + pooled `requests.Session`) and `Cache-Control: public, max-age=3600`.
-- **XSS-Safe Frontend (`webmap/frontend/app.js`):** All API/GeoJSON-derived text is escaped or built via DOM `textContent` nodes, with `AbortController` request cancellation and mutually exclusive right drawers.
+- **API Hardening (`webmap/backend/main.py`):** `MaxRequestBodySizeMiddleware` (`1 MiB` HTTP `413` cap), explicit CORS origin allowlist (`FORESTWATCH_CORS_ORIGINS`, `allow_credentials=False`), `Content-Security-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on dynamic `/api/*` responses, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, sanitized HTTP `400`/`500`/`job` errors, India bounds (`[68.0, 6.0, 98.0, 38.0]`) & GeoJSON depth/size limits, metrics queue backpressure (`MAX_PENDING_METRICS_JOBS=32`), and default loopback bind (`FORESTWATCH_HOST=127.0.0.1`).
+- **Zero Client-Side GEE Token Exposure:** Tile endpoints enforce India overlap + zoom `0..18`, block upstream redirects, redact `?token=` from server logs, and proxy PNG bytes via `TileServerCache` (`tile_server/cache.py`: 45-min `MapIdCache` + reference-counted `_inflight_waiters` cleanup + 60-min `TileByteCache` + pooled `requests.Session`).
+- **XSS-Safe Frontend (`webmap/frontend/app.js`):** All API/GeoJSON-derived text is escaped or built via DOM `textContent` nodes, uploaded GeoJSON files are checked (`<= 500 KB`, `.json`/`.geojson`) before reading, with `AbortController` request cancellation and mutually exclusive right drawers.
 - **Low-Latency Caching:** Pre-serialized & gzip-compressed GeoJSON byte buffers for `/api/states` (`8.28 ms` warm median) and `/api/districts` (`4.28 ms` warm median) backed by SQLite WAL mode (`scripts/database.py`) and `asyncio.to_thread` non-blocking handlers.
 
 ## Configuration
@@ -154,6 +157,7 @@ node --check webmap/frontend/app.js
 | `GOOGLE_APPLICATION_CREDENTIALS` | — | Path to GCP service account JSON key |
 | `FORESTWATCH_DB_PATH` | `data/forestwatch.db` | Override SQLite cache database path |
 | `FORESTWATCH_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed CORS origins |
+| `FORESTWATCH_HOST` | `127.0.0.1` | Bind host for `python -m webmap.backend.main` |
 | `DATABASE_URL` | — | PostgreSQL + PostGIS connection string for `scripts/db_migrate.py` |
 | `GCS_BUCKET` | — | Target GCS bucket for `scripts/export_tiles.py` COG exports |
 
@@ -167,17 +171,19 @@ node --check webmap/frontend/app.js
 | `/api/districts?state=X` | `GET` | District boundaries for a state (FAO GAUL 2025 Level 2) |
 | `/api/metrics` | `POST` / `GET` | Forest metrics for region/geometry (SQLite cache hit or async GEE job via `POST`; sync via `GET`) |
 | `/api/metrics/status/{job_id}` | `GET` | Poll bounded async metrics job (`MAX_JOBS=500`, `3600s` TTL) |
-| `/api/route` | `POST` | Eco-friendly route, direct comparison, and alternative routes (`road` / `rail`) |
-| `/api/change` | `POST` | Two-year Sentinel-2 + Hansen clearing and linear road-like patch detection (C1) |
+| `/api/route` | `POST` | Single eco-friendly route, direct comparison, and alternatives (`road` / `rail` / `pipeline` / `transmission`, optional `preset`) |
+| `/api/route/compare` | `POST` | 3-preset route comparison (`fastest`, `balanced`, `greenest`), forest-crossing segments, impact breakdown, and Pareto knee sweep |
+| `/api/route/tradeoff` | `POST` | Forest-weight Pareto trade-off sweep (`0..20`) and automatic knee weight (`find_knee_weight`) |
+| `/api/change` | `POST` | Two-year Sentinel-2 + Hansen clearing and linear road-like patch detection (C1; accepts geometry or `region_type`/`region_name` lookup) |
 | `/api/compliance` | `POST` | Clearing comparison against `approved_boundary` or `buffer_fallback` (C2) |
 | `/api/impact` | `POST` | Forest loss, fragmentation indicators, WDPA/ecoregion crossings & risk score (C3) |
 | `/api/accuracy` | `POST` | Confusion matrix & accuracy assessment on user-supplied reference samples (M2) |
 | `/tiles/*` | `GET` | Server-side PNG tile proxy (`/tiles/forest-cover/{z}/{x}/{y}.png`, `/tiles/forest-loss/{z}/{x}/{y}.png`, `/tiles/cost-surface/{z}/{x}/{y}.png`) |
 
-### Example: Generate Route
+### Example: Compare Route Presets
 
 ```bash
-curl -X POST http://localhost:8000/api/route \
+curl -X POST http://localhost:8000/api/route/compare \
   -H "Content-Type: application/json" \
   -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
 ```
@@ -208,14 +214,17 @@ Both scripts require `EE_PROJECT` and accept `--dataset hansen|dw` (default: `ha
 
 ## Documentation
 
-- [`tasks.md`](tasks.md) — Canonical task tracker
+- [`TASKS.md`](TASKS.md) — Canonical task tracker
 - [`handoff.md`](handoff.md) — Team handoff & architecture notes
 - [`docs/setup.md`](docs/setup.md) — Detailed setup & troubleshooting guide
 - [`docs/manual-commands.md`](docs/manual-commands.md) — CLI, API, and database command reference
-- [`docs/decisions.md`](docs/decisions.md) — Architecture & methodology decisions (`D1–D10`)
+- [`docs/decisions.md`](docs/decisions.md) — Architecture & methodology decisions (`D1–D13`)
+- [`docs/calibration.md`](docs/calibration.md) — Baseline & eco-weight preset calibration (`B2`, `W2`)
 - [`docs/boundary_source.md`](docs/boundary_source.md) — Boundary source & compliance rules (`M4`)
 - [`docs/local-steps.md`](docs/local-steps.md) — Local processing justification log (`P4`)
 - [`docs/accuracy.md`](docs/accuracy.md) — Accuracy assessment methodology (`M2`)
+- [`docs/future_work.md`](docs/future_work.md) — Known limitations & research roadmap (`R4`)
+- [`docs/references.md`](docs/references.md) — Academic citations, GEE datasets & policy framework (`R5`)
 
 ## License
 

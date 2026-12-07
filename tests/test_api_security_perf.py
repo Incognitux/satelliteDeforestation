@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import logging
 import sys
 import tempfile
 import time
@@ -114,6 +115,61 @@ def asgi_request(
     return ASGIResponse(sent_status, sent_headers, b"".join(chunks))
 
 
+def asgi_streamed_request(
+    method: str,
+    path: str,
+    body_chunks: List[bytes],
+    headers: Optional[Dict[str, str]] = None,
+) -> ASGIResponse:
+    """Invoke `backend_main.app` with streamed body chunks and no Content-Length header."""
+    req_headers: List[Tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
+    if headers:
+        for k, v in headers.items():
+            req_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": req_headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+
+    sent_status = 500
+    sent_headers: List[Tuple[bytes, bytes]] = []
+    out_chunks: List[bytes] = []
+    idx = 0
+
+    async def receive() -> Dict[str, Any]:
+        nonlocal idx
+        if idx < len(body_chunks):
+            chunk = body_chunks[idx]
+            idx += 1
+            return {
+                "type": "http.request",
+                "body": chunk,
+                "more_body": idx < len(body_chunks),
+            }
+        return {"type": "http.disconnect"}
+
+    async def send(message: Dict[str, Any]) -> None:
+        nonlocal sent_status, sent_headers
+        if message["type"] == "http.response.start":
+            sent_status = int(message["status"])
+            sent_headers = list(message.get("headers", []))
+        elif message["type"] == "http.response.body":
+            out_chunks.append(message.get("body", b""))
+
+    asyncio.run(backend_main.app(scope, receive, send))
+    return ASGIResponse(sent_status, sent_headers, b"".join(out_chunks))
+
+
 class TestApiSecurityPerf(unittest.TestCase):
     """Security, wiring, and performance verification against webmap.backend.main.app."""
 
@@ -207,6 +263,22 @@ class TestApiSecurityPerf(unittest.TestCase):
         self.assertEqual(res_ok.headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(res_ok.headers.get("x-frame-options"), "DENY")
         self.assertEqual(res_ok.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
+        self.assertIn("default-src 'self'", res_ok.headers.get("content-security-policy", ""))
+        self.assertEqual(
+            res_ok.headers.get("permissions-policy"),
+            "geolocation=(), microphone=(), camera=()",
+        )
+
+        # /api/* defaults to Cache-Control: no-store unless explicitly set
+        res_stats = asgi_request("GET", "/api/cache/stats")
+        self.assertEqual(res_stats.status_code, 200)
+        self.assertEqual(res_stats.headers.get("cache-control"), "no-store")
+
+        # /api/states and /api/districts preserve public, max-age=3600
+        res_states = asgi_request("GET", "/api/states")
+        self.assertEqual(res_states.headers.get("cache-control"), "public, max-age=3600")
+        res_dists = asgi_request("GET", "/api/districts", query_string="state=Bihar")
+        self.assertEqual(res_dists.headers.get("cache-control"), "public, max-age=3600")
 
         # Disallowed origin
         res_bad = asgi_request("GET", "/health", headers={"Origin": "https://evil.example.com"})
@@ -260,6 +332,118 @@ class TestApiSecurityPerf(unittest.TestCase):
         for empty_payload in ([], {}, {"type": "FeatureCollection", "features": []}, None):
             res_acc = asgi_request("POST", "/api/accuracy", json_body={"reference_samples": empty_payload})
             self.assertEqual(res_acc.status_code, 400)
+
+    def test_request_body_size_cap_413_and_recursion_and_array_bounds(self) -> None:
+        # 1. Oversized Content-Length -> HTTP 413
+        res_cl_413 = asgi_request(
+            "POST",
+            "/api/change",
+            headers={"Content-Length": str(backend_main.MAX_REQUEST_BODY_BYTES + 1)},
+            json_body={"region_type": "state", "region_name": "Bihar"},
+        )
+        self.assertEqual(res_cl_413.status_code, 413)
+
+        # 2. Streamed chunks without Content-Length exceeding 1 MiB -> HTTP 413
+        big_chunk = b"x" * (600 * 1024)
+        res_stream_413 = asgi_streamed_request(
+            "POST",
+            "/api/change",
+            [big_chunk, big_chunk],
+        )
+        self.assertEqual(res_stream_413.status_code, 413)
+
+        # 3. Deeply nested GeometryCollection (depth > 8) -> ValueError / HTTP 422
+        nested: Dict[str, Any] = {"type": "Point", "coordinates": [77.1, 20.1]}
+        for _ in range(10):
+            nested = {"type": "GeometryCollection", "geometries": [nested]}
+        with self.assertRaises(ValueError):
+            backend_main._validate_geojson_in_india(nested)
+        res_nested = asgi_request("POST", "/api/change", json_body={"geometry": nested})
+        self.assertEqual(res_nested.status_code, 422)
+
+        # 4. Array & string bounds
+        res_weights = asgi_request(
+            "POST",
+            "/api/route/tradeoff",
+            json_body={"start": [77.0, 20.0], "end": [77.1, 20.1], "weights": [1.0] * 21},
+        )
+        self.assertEqual(res_weights.status_code, 422)
+
+        res_route_coords = asgi_request(
+            "POST",
+            "/api/impact",
+            json_body={"route_coords": [[77.0, 20.0]] * 2001},
+        )
+        self.assertEqual(res_route_coords.status_code, 422)
+
+        res_pred_labels = asgi_request(
+            "POST",
+            "/api/accuracy",
+            json_body={
+                "reference_samples": [1, 0],
+                "predicted_labels": [1] * 5001,
+            },
+        )
+        self.assertEqual(res_pred_labels.status_code, 422)
+
+        res_samples_cap = asgi_request(
+            "POST",
+            "/api/accuracy",
+            json_body={
+                "reference_samples": [{"label": 1}] * 2001,
+                "predicted_labels": [1] * 2001,
+            },
+        )
+        self.assertEqual(res_samples_cap.status_code, 422)
+
+        res_region_name = asgi_request(
+            "POST",
+            "/api/metrics",
+            json_body={
+                "region_type": "state",
+                "region_name": "A" * 121,
+                "use_hansen": True,
+            },
+        )
+        self.assertEqual(res_region_name.status_code, 422)
+
+        # Invalid job_id UUID format -> HTTP 422
+        res_bad_uuid = asgi_request("GET", "/api/metrics/status/not-a-uuid")
+        self.assertEqual(res_bad_uuid.status_code, 422)
+
+    def test_tile_bounds_zoom_redirect_and_token_redaction(self) -> None:
+        # Out-of-India tile -> 400
+        res_oob_tile = asgi_request("GET", "/tiles/forest-cover/5/0/0.png")
+        self.assertEqual(res_oob_tile.status_code, 400)
+
+        # Zoom > 18 -> 400
+        res_zoom_tile = asgi_request("GET", "/tiles/forest-cover/19/0/0.png")
+        self.assertEqual(res_zoom_tile.status_code, 400)
+
+        # Upstream RequestException with ?token=... must redact token in logs and raised message
+        mock_ee = MockEEModule()
+        secret_token = "SECRET_GEE_TILE_TOKEN_ABC123"
+        exc_msg = (
+            f"Connection failed for https://earthengine.googleapis.com/map/m1/5/23/14"
+            f"?token={secret_token}&fmt=png"
+        )
+        with (
+            patch.object(metrics_hansen, "ee", mock_ee),
+            patch.object(
+                backend_main._http_session,
+                "get",
+                side_effect=backend_main.requests.RequestException(exc_msg),
+            ) as mock_get,
+            self.assertLogs("forestwatch.backend", level=logging.WARNING) as captured_logs,
+        ):
+            res_err = asgi_request("GET", "/tiles/forest-cover/5/23/14.png", query_string="year=2024")
+
+        self.assertEqual(res_err.status_code, 500)
+        self.assertNotIn(secret_token, res_err.text)
+        joined_logs = "\n".join(captured_logs.output)
+        self.assertNotIn(secret_token, joined_logs)
+        self.assertIn("token=[REDACTED]", joined_logs)
+        self.assertFalse(mock_get.call_args.kwargs.get("allow_redirects", True))
 
     def test_tiles_proxy_returns_png_bytes_no_token_redirect_and_cache_hit(self) -> None:
         mock_ee = MockEEModule()
@@ -337,7 +521,13 @@ class TestApiSecurityPerf(unittest.TestCase):
         cached_metrics = asgi_request(
             "POST",
             "/api/metrics",
-            json_body={"region_type": "state", "region_name": "Bihar", "year_start": 2015, "year_end": 2024},
+            json_body={
+                "region_type": "state",
+                "region_name": "Bihar",
+                "year_start": 2015,
+                "year_end": 2024,
+                "use_hansen": True,
+            },
         )
         self.assertEqual(cached_metrics.status_code, 200)
         self.assertTrue(cached_metrics.json()["fromCache"])
@@ -356,7 +546,7 @@ class TestApiSecurityPerf(unittest.TestCase):
             async_res = asgi_request(
                 "POST",
                 "/api/metrics",
-                json_body={"geometry": poly, "year_start": 2022, "year_end": 2024},
+                json_body={"geometry": poly, "year_start": 2022, "year_end": 2024, "use_hansen": True},
             )
             self.assertEqual(async_res.status_code, 200)
             job_id = async_res.json()["job_id"]
@@ -462,6 +652,202 @@ class TestApiSecurityPerf(unittest.TestCase):
             self.assertEqual(fb_body["method"], "local_dijkstra_fallback")
             self.assertIn("fallback_reason", fb_body)
 
+    def test_route_compare_tradeoff_infra_types_and_r2_errors(self) -> None:
+        h, w = 30, 30
+        forest_arr = [[0.0 for _ in range(w)] for _ in range(h)]
+        for r in range(10, 20):
+            for c in range(12, 18):
+                forest_arr[r][c] = 60.0
+        prot_arr = [[0.0 for _ in range(w)] for _ in range(h)]
+        water_arr = [[0.0 for _ in range(w)] for _ in range(h)]
+        slope_arr = [[0.5 for _ in range(w)] for _ in range(h)]
+        cost_arr = [[1.0 + forest_arr[r][c] for c in range(w)] for r in range(h)]
+
+        mock_ee = MockEEModule(
+            sample_rectangle_fn=lambda _reg: {
+                "properties": {
+                    "cost": cost_arr,
+                    "slope": slope_arr,
+                    "forest_cost": forest_arr,
+                    "protected_cost": prot_arr,
+                    "water_cost": water_arr,
+                }
+            },
+            reduce_region_fn=lambda bands, _g: {b: 25.0 for b in bands},
+        )
+
+        with (
+            patch.object(backend_main, "ee", mock_ee),
+            patch.object(route, "ee", mock_ee),
+            patch.object(route_local, "ee", mock_ee),
+            patch.object(metrics_hansen, "ee", mock_ee),
+        ):
+            # 1. POST /api/route/compare executes only 1 sampleRectangle call
+            mock_ee.tracker.reset()
+            res_cmp = asgi_request(
+                "POST",
+                "/api/route/compare",
+                json_body={
+                    "start": [77.01, 20.05],
+                    "end": [77.09, 20.05],
+                    "infrastructure_type": "railway",
+                    "buffer_km": 5.0,
+                    "routing_scale": 100,
+                    "auto_knee": True,
+                },
+            )
+            self.assertEqual(res_cmp.status_code, 200, res_cmp.text)
+            self.assertEqual(mock_ee.tracker.sample_rectangle_calls, 1)
+            cmp_body = res_cmp.json()
+            self.assertEqual(cmp_body["method"], "local_dijkstra_compare")
+            self.assertEqual(cmp_body["infrastructureType"], "rail")
+            self.assertIn("kneeWeight", cmp_body)
+            self.assertIn("tradeoffSweep", cmp_body)
+            self.assertGreaterEqual(len(cmp_body["tradeoffSweep"]), 1)
+            self.assertIn("presetMetadata", cmp_body)
+            for preset_key in ("fastest", "balanced", "greenest"):
+                self.assertIn(preset_key, cmp_body)
+                self.assertIn("forestSegments", cmp_body[preset_key])
+                self.assertIn("impactComponents", cmp_body[preset_key])
+            self.assertIn("savings", cmp_body["comparison"])
+            self.assertIn("balancedVsFastest", cmp_body["comparison"]["savings"])
+            self.assertIn("greenestVsFastest", cmp_body["comparison"]["savings"])
+
+            # 2. POST /api/route/tradeoff executes 1 sampleRectangle call and omits path_coords
+            mock_ee.tracker.reset()
+            res_sw = asgi_request(
+                "POST",
+                "/api/route/tradeoff",
+                json_body={
+                    "start": [77.01, 20.05],
+                    "end": [77.09, 20.05],
+                    "infrastructure_type": "pipeline",
+                    "buffer_km": 5.0,
+                    "routing_scale": 100,
+                    "weights": [0.0, 2.5, 10.0],
+                },
+            )
+            self.assertEqual(res_sw.status_code, 200, res_sw.text)
+            self.assertEqual(mock_ee.tracker.sample_rectangle_calls, 1)
+            sw_body = res_sw.json()
+            self.assertEqual(sw_body["method"], "local_dijkstra_sweep")
+            self.assertEqual(sw_body["infrastructureType"], "pipeline")
+            self.assertEqual(len(sw_body["sweep"]), 3)
+            self.assertIn("kneeWeight", sw_body)
+            for item in sw_body["sweep"]:
+                self.assertIn("weight", item)
+                self.assertIn("distance_km", item)
+                self.assertIn("forest_ha", item)
+                self.assertNotIn("path_coords", item)
+
+            # 3. pipeline & transmission acceptance on /api/route with B1/W1/U7/P3 fields
+            for infra in ("pipeline", "transmission"):
+                res_inf = asgi_request(
+                    "POST",
+                    "/api/route",
+                    json_body={
+                        "start": [77.01, 20.05],
+                        "end": [77.09, 20.05],
+                        "infrastructure_type": infra,
+                        "preset": "balanced",
+                        "forest_weight": 3.5,
+                        "buffer_km": 5.0,
+                        "routing_scale": 100,
+                        "use_local_routing": True,
+                    },
+                )
+                self.assertEqual(res_inf.status_code, 200, res_inf.text)
+                inf_body = res_inf.json()
+                self.assertEqual(inf_body["method"], "local_dijkstra")
+                self.assertEqual(inf_body["preset"], "balanced")
+                self.assertIn("forestSegments", inf_body)
+                self.assertIn("impactComponents", inf_body)
+                self.assertEqual(inf_body["directRoute"]["baselineType"], "terrain_fastest")
+
+            # 4. R2 validation: out-of-bounds -> 400, identical start/end -> 422
+            res_oob_cmp = asgi_request(
+                "POST",
+                "/api/route/compare",
+                json_body={"start": [10.0, 20.0], "end": [77.1, 20.1]},
+            )
+            self.assertEqual(res_oob_cmp.status_code, 400)
+            self.assertIn("Point outside India bounds", res_oob_cmp.json()["detail"])
+
+            res_oob_sw = asgi_request(
+                "POST",
+                "/api/route/tradeoff",
+                json_body={"start": [77.1, 20.1], "end": [120.0, 20.1]},
+            )
+            self.assertEqual(res_oob_sw.status_code, 400)
+            self.assertIn("Point outside India bounds", res_oob_sw.json()["detail"])
+
+            res_same_cmp = asgi_request(
+                "POST",
+                "/api/route/compare",
+                json_body={"start": [77.05, 20.05], "end": [77.05, 20.05]},
+            )
+            self.assertEqual(res_same_cmp.status_code, 422)
+            self.assertIn("No path found", res_same_cmp.json()["detail"])
+
+            res_same_sw = asgi_request(
+                "POST",
+                "/api/route/tradeoff",
+                json_body={"start": [77.05, 20.05], "end": [77.05, 20.05]},
+            )
+            self.assertEqual(res_same_sw.status_code, 422)
+            self.assertIn("No path found", res_same_sw.json()["detail"])
+
+        # 5. R2 unreachable route (steep slope wall blocks rail max_gradient_deg=2.0) -> 422
+        wall_slope = [[0.0 for _ in range(w)] for _ in range(h)]
+        for r in range(h):
+            wall_slope[r][15] = 25.0
+        wall_ee = MockEEModule(
+            sample_rectangle_fn=lambda _reg: {
+                "properties": {
+                    "cost": cost_arr,
+                    "slope": wall_slope,
+                    "forest_cost": forest_arr,
+                    "protected_cost": prot_arr,
+                    "water_cost": water_arr,
+                }
+            },
+        )
+        with (
+            patch.object(backend_main, "ee", wall_ee),
+            patch.object(route_local, "ee", wall_ee),
+            patch.object(metrics_hansen, "ee", wall_ee),
+        ):
+            res_blocked = asgi_request(
+                "POST",
+                "/api/route/compare",
+                json_body={
+                    "start": [77.01, 20.05],
+                    "end": [77.09, 20.05],
+                    "infrastructure_type": "rail",
+                    "buffer_km": 5.0,
+                },
+            )
+            self.assertEqual(res_blocked.status_code, 422)
+            self.assertEqual(
+                res_blocked.json()["detail"],
+                "No path found — try a wider search corridor or adjust infrastructure constraints.",
+            )
+
+        # 6. Sanitized 500 on unexpected compare/tradeoff error without secret leakage
+        secret = "TOP_SECRET_ROUTE_ERR_999"
+        with patch.object(
+            backend_main,
+            "_fetch_local_cost_grid",
+            side_effect=RuntimeError(f"boom {secret}"),
+        ):
+            res_sw_err = asgi_request(
+                "POST",
+                "/api/route/tradeoff",
+                json_body={"start": [77.01, 20.05], "end": [77.09, 20.05]},
+            )
+        self.assertEqual(res_sw_err.status_code, 500)
+        self.assertNotIn(secret, res_sw_err.text)
+
     def test_change_compliance_and_impact_wiring(self) -> None:
         def _reduce_region(bands, _geom):
             if "loss_between" in bands:
@@ -513,6 +899,107 @@ class TestApiSecurityPerf(unittest.TestCase):
             )
             self.assertEqual(r_impact.status_code, 200)
             self.assertIn("ecologicalRiskScore", r_impact.json())
+
+    def test_change_large_state_resolution_accuracy_200_and_error_sanitization(self) -> None:
+        # Seed a >500 KB state geometry directly in SQLite to verify POST /api/change
+        # resolves it server-side via region_type/region_name without HTTP 422.
+        large_ring = [
+            [76.0 + (i % 200) * 0.005, 13.0 + (i // 200) * 0.005]
+            for i in range(32000)
+        ]
+        large_ring.append(large_ring[0])
+        large_poly = {"type": "Polygon", "coordinates": [large_ring]}
+        self.assertGreater(len(json.dumps(large_poly).encode("utf-8")), backend_main.MAX_GEOJSON_BYTES)
+        database.upsert_state("LargeTestState", "LT", large_poly, area_ha=100000.0)
+
+        mock_ee = MockEEModule(reduce_region_fn=lambda bands, _g: {b: 14.0 for b in bands})
+        with (
+            patch.object(backend_main, "ee", mock_ee),
+            patch.object(change_detection, "ee", mock_ee),
+        ):
+            r_state_change = asgi_request(
+                "POST",
+                "/api/change",
+                json_body={"region_type": "state", "region_name": "LargeTestState"},
+            )
+            self.assertEqual(r_state_change.status_code, 200, r_state_change.text)
+            self.assertIn("clearingAreaHa", r_state_change.json())
+
+            # Unknown state -> 400
+            r_missing_state = asgi_request(
+                "POST",
+                "/api/change",
+                json_body={"region_type": "state", "region_name": "NoSuchState"},
+            )
+            self.assertEqual(r_missing_state.status_code, 400)
+
+        # POST /api/accuracy happy-path (local predictions + mocked GEE)
+        r_acc_local = asgi_request(
+            "POST",
+            "/api/accuracy",
+            json_body={
+                "reference_samples": [1, 1, 0, 0, 1],
+                "predicted_labels": [1, 1, 0, 0, 1],
+                "labels": [0, 1],
+            },
+        )
+        self.assertEqual(r_acc_local.status_code, 200, r_acc_local.text)
+        self.assertAlmostEqual(r_acc_local.json()["overallAccuracy"], 1.0)
+        self.assertEqual(r_acc_local.json()["predictionSource"], "local_predictions")
+
+        fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [77.1, 20.1]}, "properties": {"label": 1}},
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [77.2, 20.2]}, "properties": {"label": 0}},
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [77.3, 20.3]}, "properties": {"label": 1}},
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [77.4, 20.4]}, "properties": {"label": 0}},
+            ],
+        }
+        with patch.dict(sys.modules, {"ee": mock_ee}):
+            r_acc_gee = asgi_request(
+                "POST",
+                "/api/accuracy",
+                json_body={"reference_samples": fc, "year": 2024},
+            )
+        self.assertEqual(r_acc_gee.status_code, 200, r_acc_gee.text)
+        self.assertEqual(r_acc_gee.json()["predictionSource"], "gee_hansen_sampleRegions")
+
+        # Unexpected ValueError detail from ee/numpy must NOT leak into HTTP 400 response
+        leaked = "INTERNAL_EE_SECRET_VALUE_XYZ"
+        with patch.object(
+            backend_main,
+            "evaluate_accuracy_metrics",
+            side_effect=ValueError(f"ee internal {leaked}"),
+        ):
+            r_san = asgi_request(
+                "POST",
+                "/api/accuracy",
+                json_body={"reference_samples": [1, 0], "predicted_labels": [1, 0]},
+            )
+        self.assertEqual(r_san.status_code, 400)
+        self.assertNotIn(leaked, r_san.text)
+        self.assertEqual(r_san.json()["detail"], "Invalid request parameters.")
+
+    def test_metrics_backpressure_503(self) -> None:
+        poly = {
+            "type": "Polygon",
+            "coordinates": [[[77.1, 20.1], [77.2, 20.1], [77.2, 20.2], [77.1, 20.2], [77.1, 20.1]]],
+        }
+        with backend_main._jobs_lock:
+            backend_main._active_metrics_job_ids.update(
+                f"busy-{i}" for i in range(backend_main.MAX_PENDING_METRICS_JOBS)
+            )
+        try:
+            res_busy = asgi_request(
+                "POST",
+                "/api/metrics",
+                json_body={"geometry": poly, "year_start": 2022, "year_end": 2024, "use_hansen": True},
+            )
+            self.assertEqual(res_busy.status_code, 503)
+        finally:
+            with backend_main._jobs_lock:
+                backend_main._active_metrics_job_ids.clear()
 
     # ----------------------------------------
     # Performance checks

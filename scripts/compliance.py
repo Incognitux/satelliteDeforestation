@@ -21,12 +21,15 @@ Domain & Policy Rules (AGENTS.md & docs/boundary_source.md M4):
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Optional
 
 import ee
 
+INDIA_BOUNDS = [68.0, 6.0, 98.0, 38.0]  # [west, south, east, north]
 DEFAULT_CRS = "EPSG:4326"
 DEFAULT_BUFFER_WIDTH_M = 1000.0
+MAX_BUFFER_WIDTH_M = 50000.0
 DEFAULT_SCALE_M = 30
 
 REVIEW_DISCLAIMER = (
@@ -67,6 +70,22 @@ def _is_vector_input(obj: Any) -> bool:
     return isinstance(obj, (ee.Geometry, ee.Feature, ee.FeatureCollection, dict))
 
 
+def _validate_india_bounds(ee_geom: ee.Geometry, name: str = "geometry") -> None:
+    """Ensure geometry bounding box falls within India scope [68, 6, 98, 38]."""
+    bounds = ee_geom.bounds().getInfo()
+    coords = bounds["coordinates"][0]
+    lons = [c[0] for c in coords]
+    lats = [c[1] for c in coords]
+    if (
+        not all(math.isfinite(v) for v in lons + lats)
+        or min(lons) < INDIA_BOUNDS[0]
+        or max(lons) > INDIA_BOUNDS[2]
+        or min(lats) < INDIA_BOUNDS[1]
+        or max(lats) > INDIA_BOUNDS[3]
+    ):
+        raise ValueError(f"{name} must be within India bounds {INDIA_BOUNDS}")
+
+
 def check_boundary_compliance(
     clearings_image_or_geom: Any,
     alignment_or_aoi: Any,
@@ -97,18 +116,22 @@ def check_boundary_compliance(
         Dict containing boundarySource, bufferWidthM, totalClearingHa, insideBoundaryHa,
         outsideBoundaryHa, outsidePct, crs, resolutionM, complianceStatus, and disclaimer.
     """
-    if buffer_width_m <= 0:
-        raise ValueError(f"buffer_width_m must be positive, got {buffer_width_m}")
+    if not math.isfinite(buffer_width_m) or buffer_width_m <= 0 or buffer_width_m > MAX_BUFFER_WIDTH_M:
+        raise ValueError(
+            f"buffer_width_m must be finite and within (0, {MAX_BUFFER_WIDTH_M}], got {buffer_width_m}"
+        )
     if scale <= 0:
         raise ValueError(f"scale must be positive, got {scale}")
 
     alignment_geom = _coerce_ee_geometry(alignment_or_aoi, name="alignment_or_aoi")
+    _validate_india_bounds(alignment_geom, name="alignment_or_aoi")
 
     if approved_boundary is not None:
         boundary_source = "approved_boundary"
         compliance_boundary = _coerce_ee_geometry(
             approved_boundary, name="approved_boundary"
         )
+        _validate_india_bounds(compliance_boundary, name="approved_boundary")
         effective_buffer_m: Optional[float] = None
         boundary_reference = "User-supplied approved project boundary"
     else:
@@ -122,6 +145,7 @@ def check_boundary_compliance(
     if isinstance(clearings_image_or_geom, ee.Image):
         if analysis_geometry is not None:
             eval_geom = _coerce_ee_geometry(analysis_geometry, name="analysis_geometry")
+            _validate_india_bounds(eval_geom, name="analysis_geometry")
         else:
             # Ensure linear alignments are expanded beyond the fallback boundary so
             # clearings outside the boundary are still captured in totalClearingHa.
@@ -162,6 +186,7 @@ def check_boundary_compliance(
         clearing_geom = _coerce_ee_geometry(
             clearings_image_or_geom, name="clearings_image_or_geom"
         )
+        _validate_india_bounds(clearing_geom, name="clearings_image_or_geom")
         inside_geom = clearing_geom.intersection(compliance_boundary, maxError=1)
         outside_geom = clearing_geom.difference(compliance_boundary, maxError=1)
 

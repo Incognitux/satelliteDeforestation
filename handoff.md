@@ -2,19 +2,19 @@
 
 **Project:** BMSIT&M Environmental Science Project BCSP508, Batch 39 (2026-27)  
 **Repo:** `satelliteDeforestation`  
-**Canonical Task Tracker:** [`tasks.md`](tasks.md)  
-**Last updated:** 2026-12-06
+**Canonical Task Tracker:** [`TASKS.md`](TASKS.md)  
+**Last updated:** 2026-12-07
 
 ---
 
 ## Project Summary
 
-ForestWatch is an interactive web map for monitoring forest cover in India and generating eco-friendly infrastructure routes (roads, railways). It uses **Google Earth Engine (GEE)** with **Hansen Global Forest Change (`UMD/hansen/global_forest_change_2025_v1_13`)** as the primary forest dataset (`30%` canopy threshold) and **Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`)** for two-year clearing and linear-road change detection.
+ForestWatch is an interactive web map for monitoring forest cover in India and generating eco-friendly infrastructure routes (`road`, `rail`/`railway`, `pipeline`, `transmission`). It uses **Google Earth Engine (GEE)** with **Hansen Global Forest Change (`UMD/hansen/global_forest_change_2025_v1_13`)** as the primary forest dataset (`30%` canopy threshold) and **Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`)** for two-year clearing and linear-road change detection.
 
 **Core features (implemented):**
 1. India forest cover & annual loss tile map (`2000–2024`) served via a server-side PNG tile proxy (`tile_server/cache.py`, no raw GEE `?token=` URLs leaked to the client)
 2. State/district boundaries (`FAO/GAUL/2025/level1` & `level2`) with pre-compressed GeoJSON caching, SQLite WAL storage, and search
-3. **Eco-friendly route tool (C4 + M3)** — composite cost surface (canopy cover, historical loss, WDPA protected areas, JRC surface water, SRTM slope), local Dijkstra/A* with engineering constraints and alternative routes (`< 100 km`), and GEE detour fallback (`>= 100 km`)
+3. **Eco-friendly route comparison tool (C4 + M3 + Phases 10–14)** — single-fetch 5-band cost surface (canopy cover, historical loss, WDPA protected areas, JRC surface water, SRTM slope), local Dijkstra/A* with infrastructure constraints (`road`, `rail`, `pipeline`, `transmission`), 3-preset route comparison (`Fastest (Terrain Only)`, `Balanced (Recommended)`, `Greenest (Forest Avoidance)`), Pareto trade-off curve + automatic knee selection (`compute_tradeoff_sweep`, `find_knee_weight`), forest-crossing segment overlays, `How it works` info panel, and GEE detour fallback
 4. **Change detection (C1)** — two-year Sentinel-2 NDVI + Hansen GFC clearing and linear road-like patch detection (`POST /api/change`)
 5. **Boundary compliance screening (C2)** — compares clearings against an optional official `approved_boundary` or symmetric `buffer_fallback` (`500 m` / `1000 m` default / `2000 m`, `POST /api/compliance`)
 6. **Ecological impact & fragmentation (C3)** — forest loss (ha), `connectedComponents` fragmentation indicators, WDPA/RESOLVE crossings, and ecological risk score (`POST /api/impact`)
@@ -62,7 +62,7 @@ docs/                         # Decisions, setup, boundary rules, local steps, C
 ## Quick Start
 
 ### Prerequisites
-- Python `3.10+` (CI pinned to Python `3.14` in `.github/workflows/ci.yml`)
+- Python `3.10+` (tested on Python `3.14`)
 - Google Cloud Project with Earth Engine API enabled (`EE_PROJECT` env var — **no hardcoded default**)
 - Earth Engine OAuth or service account credentials
 
@@ -120,10 +120,12 @@ python -m venv .venv
 | Min Mapping Unit | `0.5 ha` | `scripts/metrics_hansen.py:35` |
 | Persistence Years | `2` | `scripts/metrics_hansen.py:36` |
 | Forest Corridor Width | `2000 m` | `webmap/backend/main.py:88` |
-| Local Routing Scale | `100 m` (auto-scales under 220k px) | `webmap/backend/main.py:907`, `scripts/metrics_hansen.py:453` |
-| Road / Rail Constraints | Road: `30°` max slope, `60 m` corridor; Rail: `2°`, `30 m` | `webmap/backend/main.py:912-913` |
-| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600` | `webmap/backend/main.py:92-93, 162-206` |
-| Max GeoJSON Payload | `500 KB` (`500 * 1024` bytes) | `webmap/backend/main.py:91` |
+| Local Routing Scale | `100 m` (auto-scales under 220k px) | `webmap/backend/main.py`, `scripts/metrics_hansen.py` |
+| Infrastructure Constraints (`INFRASTRUCTURE_CONFIGS`) | `road` (`30°`, `60 m`), `rail`/`railway` (`2°`, `30 m`), `pipeline` (`25°`, `20 m`), `transmission` (`35°`, `40 m`) | `scripts/route_local.py:47-74` |
+| Route Presets (`ROUTE_PRESETS`) | `fastest` (`forest_weight=0.0`), `balanced` (`2.5` default / Pareto knee), `greenest` (`10.0`) | `scripts/route_local.py:76-92` |
+| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600`, `MAX_PENDING_METRICS_JOBS = 32` | `webmap/backend/main.py` |
+| Max Request / GeoJSON Payload | `1 MiB` (`1_048_576` B) HTTP body cap; `500 KB` GeoJSON limit; nesting depth `<= 8` | `webmap/backend/main.py` |
+| Bind Host (`FORESTWATCH_HOST`) | Defaults to `127.0.0.1` (loopback) | `webmap/backend/main.py` |
 
 ---
 
@@ -138,8 +140,10 @@ python -m venv .venv
 | `POST` | `/api/metrics` | Cached metrics lookup or async Hansen/DW metrics job |
 | `GET` | `/api/metrics` | Synchronous metrics query for small geometries |
 | `GET` | `/api/metrics/status/{job_id}` | Poll async metrics job status |
-| `POST` | `/api/route` | Eco-friendly route, direct comparison, and alternative routes |
-| `POST` | `/api/change` | Two-year Sentinel-2 + Hansen clearing & linear road detection (C1) |
+| `POST` | `/api/route` | Single eco-friendly route, direct comparison, and alternative routes (`preset` / `road` / `rail` / `pipeline` / `transmission`) |
+| `POST` | `/api/route/compare` | Compare `Fastest (Terrain Only)`, `Balanced (Recommended)`, and `Greenest (Forest Avoidance)` presets in one GEE grid fetch, with forest-crossing segments, impact components, and Pareto sweep |
+| `POST` | `/api/route/tradeoff` | Run `forest_weight` Pareto trade-off sweep (`0..20`) and compute automatic knee weight (`find_knee_weight`) |
+| `POST` | `/api/change` | Two-year Sentinel-2 + Hansen clearing & linear road detection (C1; supports geometry or server-side `region_type`/`region_name`) |
 | `POST` | `/api/compliance` | Approved boundary vs. buffer fallback clearing screening (C2) |
 | `POST` | `/api/impact` | Forest loss, fragmentation, WDPA/ecoregion crossings & risk score (C3) |
 | `POST` | `/api/accuracy` | Confusion matrix & accuracy metrics on real reference samples (M2) |
@@ -154,17 +158,17 @@ python -m venv .venv
 ### Panes & C1–C4 UI Controls (`index.html`, `app.js`)
 - **Left (`#left-pane`)**: State/district search, forest metrics, 10-year trend chart, and **C1 Change Detection** (`#change-detection-panel`: `#change-year-before`, `#change-year-after`, `#detect-clearings-btn`, `#change-results`)
 - **Right (`#route-tool`)**:
-  - **C4 Routing**: Start/destination point pickers, `#infrastructure-type` (`road` / `rail`), `#generate-route`, `#route-results` (eco vs. direct vs. alternatives)
+  - **Route Comparison (`#route-form`, Phases 10–14 & R1–R2)**: Start/destination point pickers, `#infrastructure-type` (`road` / `rail` / `pipeline` / `transmission`), `#preset-segmented-control` (`Fastest`, `Balanced • Recommended`, `Greenest`), `#generate-route` (`Generate Routes`), `#route-results` (savings banner, 3-column comparison table with `Shortest` / `Least Forest` / impact component breakdown, Canvas distance-vs-forest Pareto trade-off chart with preset markers), and `#how-it-works-panel` (cost surface, presets, trade-off curve, limitations)
   - **C2 & C3 Impact & Compliance Review** (`#route-assessment-panel`): `#buffer-width-select` (`500 m`, `1000 m` default, `2000 m`), `#approved-boundary-input` / `#approved-boundary-file` GeoJSON upload, `#assess-impact-compliance-btn`, `#detect-corridor-clearings-btn`, `#impact-results`, `#compliance-results`, `#route-change-results`
-- **Right (`#layer-tool`)**: Toggleable base layer, `#layer-forest`, `#layer-loss`, `#layer-clearings` (C1), `#layer-states`, `#layer-districts`, `#layer-eco-route`, `#layer-direct-route`, `#layer-alt-route` (C4)
+- **Right (`#layer-tool`)**: Toggleable base layer, `#layer-forest`, `#layer-loss`, `#layer-clearings` (C1), `#layer-states`, `#layer-districts`, `#layer-fastest-route` (`#ff7f00` dashed), `#layer-balanced-route` (`#377eb8` solid), `#layer-greenest-route` (`#4daf4a` dotted), `#layer-forest-segments` (`#d62728` dashed)
 
-### Key JS State (`app.js:109-160`)
+### Key JS State (`app.js:169-223`)
 ```js
 state = {
   map: L.Map,
-  layers: { base, forestCover, forestLoss, clearings, states, districts, route, routeDirect, routeAlt, startMarker, endMarker },
-  ui: { leftPaneOpen, routeToolOpen, routeMode, placingPoint, selectedState, selectedDistrict, layerToolOpen },
-  data: { states, statesPromise, districts, districtsCache, loadedDistrictsState, currentTrendData, lastRouteData, lastEcoRouteCorridor, lastImpactData, lastComplianceData, lastChangeData },
+  layers: { base, forestCover, forestLoss, clearings, states, districts, routes: { fastest, balanced, greenest }, forestSegments, startMarker, endMarker },
+  ui: { leftPaneOpen, routeToolOpen, routeMode, placingPoint, selectedPreset, selectedState, selectedDistrict, layerToolOpen },
+  data: { states, districts, currentTrendData, lastRouteData, lastEcoRouteCorridor, lastImpactData, lastComplianceData, lastChangeData },
   controllers: { districts, metrics, trend, route, impact, compliance, change },
   metricsJob: null
 }
@@ -179,8 +183,8 @@ state = {
 - **Pre-compressed GeoJSON + In-Memory Boundary Cache:** `scripts/database.py` caches states/districts in memory behind `_cache_lock`, and `webmap/backend/main.py` maintains pre-serialized and gzip-compressed GeoJSON byte buffers (`_states_json_bytes`, `_states_gzip_bytes`, `_districts_payload_cache`) serving `Accept-Encoding: gzip` directly with `Cache-Control: public, max-age=3600`.
 - **SQLite WAL Mode:** `scripts/database.py:45-52` enables `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;`, and `PRAGMA busy_timeout=5000;` on `data/forestwatch.db` (WAL/journal sidecars `*.db-wal`, `*.db-shm`, `*.db-journal` are git-ignored). Tables: `states`, `districts`, `forest_metrics` (with `method` and `tree_cover_threshold` columns and `idx_metrics_unique_norm`).
 - **Server-Side PNG Tile Proxy (`tile_server/cache.py`):**
-  - `MapIdCache` caches GEE `getMapId` metadata for **45 minutes** (`DEFAULT_MAP_ID_TTL_SECONDS = 2700`) with single-flight locking so concurrent pan/zoom requests trigger only one `getMapId` call.
-  - `TileByteCache` caches rendered PNG tile bytes (default **60 minutes** TTL, `2048` entries, `128 MB` max) and fetches upstream GEE tiles via a pooled `requests.Session` (`_http_session`).
+  - `MapIdCache` caches GEE `getMapId` metadata for **45 minutes** (`DEFAULT_MAP_ID_TTL_SECONDS = 2700`) with single-flight locking (`_inflight_waiters` reference-counted cleanup prevents lock leaks) so concurrent pan/zoom requests trigger only one `getMapId` call.
+  - `TileByteCache` caches rendered PNG tile bytes (default **60 minutes** TTL, `2048` entries, `128 MB` max) and fetches upstream GEE tiles via a pooled `requests.Session` (`_http_session`, `allow_redirects=False`, India overlap + zoom `0..18` enforcement, and `?token=` log redaction).
   - Clients request `/tiles/*` from FastAPI and receive `image/png` bytes — raw GEE `?token=` strings never leave the server. On upstream `401`/`403`, `_fetch_tile_png_sync` invalidates the cached map ID and refreshes once automatically.
 
 ---
@@ -199,9 +203,9 @@ state = {
 
 ## Team Workflow (from `AGENTS.md`)
 
-1. **Claim a task** in [`tasks.md`](tasks.md) (name + date)
+1. **Claim a task** in [`TASKS.md`](TASKS.md) (name + date)
 2. **Work on one task per session** and touch only files listed for that task
-3. **When done:** tick the box in `tasks.md` and note cross-task impacts
+3. **When done:** tick the box in `TASKS.md` and note cross-task impacts
 4. **Ask before** adding local processing steps (document in [`docs/local-steps.md`](docs/local-steps.md))
 5. **Never hardcode** coordinates, state names, sample regions, or GEE project IDs in pipeline code
 
@@ -212,7 +216,7 @@ state = {
 | File | Purpose |
 |------|---------|
 | [`AGENTS.md`](AGENTS.md) | Project rules, domain rules, conventions |
-| [`tasks.md`](tasks.md) | Canonical task tracker |
+| [`TASKS.md`](TASKS.md) | Canonical task tracker |
 | [`webmap/backend/main.py`](webmap/backend/main.py) | FastAPI backend, endpoints, validation, PNG tile proxy |
 | [`webmap/frontend/app.js`](webmap/frontend/app.js) | Map UI, search, panes, C1–C4 controls |
 | [`tile_server/cache.py`](tile_server/cache.py) | `MapIdCache`, `TileByteCache`, `TileServerCache` |
@@ -229,7 +233,7 @@ state = {
 
 ---
 
-## CI & Type-Safety Conventions (`ruff` + `mypy`)
+## Code Quality & Type-Safety Conventions (`ruff` + `mypy`)
 
 - **Ruff (`pyproject.toml` `[tool.ruff.lint]`):** Enforces `select = ["E", "F", "W"]` (`ignore = ["E402", "E501"]`), including `F541` (no empty f-strings) and `W292` (trailing newline at EOF on every `.py` file).
 - **Mypy (`pyproject.toml` `[tool.mypy]`):** Enforces `warn_return_any = true` and `disallow_untyped_defs = true` across `scripts/database.py`, `scripts/db_migrate.py`, `scripts/export_tiles.py`, `tile_server`, and their transitive imports (`metrics_hansen.py`, `cost_surface.py`, `metrics.py`):
@@ -243,11 +247,12 @@ state = {
 ## Testing Checklist
 
 Before committing:
-- [ ] Offline unit & API test suite passes: `python -m unittest discover -s tests -v`
+- [ ] Offline unit, calibration, harness & API test suite passes (mocked GEE; 1 live GEE smoke test skipped without `EE_PROJECT`): `python -m unittest discover -s tests -v`
+- [ ] Live harness offline smoke check passes: `python scripts/verify_live_gee_and_screenshots.py --mode offline-check`
 - [ ] CLI dry-run smoke checks pass:
   - `python scripts/export_tiles.py --dry-run --layers all --year 2024`
   - `python scripts/db_migrate.py --dry-run` (when `data/forestwatch.db` exists)
-- [ ] Lint & type checks pass (CI): `ruff check .` and `mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports`
+- [ ] Lint & type checks pass: `ruff check .` and `mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py scripts/verify_live_gee_and_screenshots.py scripts/route.py scripts/route_local.py tile_server --ignore-missing-imports`
 - [ ] Backend starts with `EE_PROJECT` set: `python -m webmap.backend.main`
 - [ ] Health check passes: `curl http://localhost:8000/health`
 - [ ] Route, C1 (`/api/change`), C2 (`/api/compliance`), and C3 (`/api/impact`) work in UI at `http://localhost:8000` with no console errors

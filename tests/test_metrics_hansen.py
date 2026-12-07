@@ -112,7 +112,29 @@ class TestMetricsHansen(unittest.TestCase):
         self.assertEqual(mock_ee.tracker.get_info_calls, 0)
         self.assertEqual(res["cost_image"].bands, ["cost", "slope"])
         self.assertTrue(res["includes_slope"])
+        self.assertFalse(res["includes_components"])
+
+    def test_export_cost_grid_for_routing_include_components_five_bands_zero_getinfo(self) -> None:
+        mock_ee = MockEEModule()
+        with patch.object(metrics_hansen, "ee", mock_ee):
+            res = metrics_hansen.export_cost_grid_for_routing(
+                start=[77.0, 20.0],
+                end=[77.1, 20.1],
+                buffer_km=2.0,
+                year=2024,
+                infrastructure_type="road",
+                include_slope=True,
+                include_components=True,
+            )
+        self.assertEqual(mock_ee.tracker.get_info_calls, 0)
+        self.assertEqual(
+            res["cost_image"].bands,
+            ["cost", "slope", "forest_cost", "protected_cost", "water_cost"],
+        )
+        self.assertTrue(res["includes_slope"])
+        self.assertTrue(res["includes_components"])
 
 
 if __name__ == "__main__":
     unittest.main()
+

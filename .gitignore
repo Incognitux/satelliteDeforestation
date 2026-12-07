@@ -2,6 +2,9 @@
 *.json
 !package.json
 !tsconfig.json
+*.pem
+*.key
+*.p12
 private/
 .secrets/
 *credentials*
@@ -14,6 +17,8 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
 *.egg-info/
 dist/
 build/

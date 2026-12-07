@@ -59,6 +59,14 @@ class TestChangeDetection(unittest.TestCase):
                 change_detection.build_change_mask_image(geom, year_before=2024, year_after=2020)
             with self.assertRaises(ValueError):
                 change_detection.build_change_mask_image(geom, year_before=2010, year_after=2020)
+            with self.assertRaises(ValueError):
+                change_detection.build_change_mask_image(geom, year_before=2019, year_after=2025)
+            with self.assertRaises(ValueError):
+                change_detection.build_change_mask_image(geom, tree_cover_threshold=150)
+            with self.assertRaises(ValueError):
+                change_detection.detect_forest_change(geom, scale=0)
+            with self.assertRaises(ValueError):
+                change_detection.detect_forest_change(geom, max_features=0)
 
 
 class TestCompliance(unittest.TestCase):
@@ -119,6 +127,13 @@ class TestCompliance(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 compliance.check_boundary_compliance(img, alignment, buffer_width_m=-10.0)
+            with self.assertRaises(ValueError):
+                compliance.check_boundary_compliance(img, alignment, buffer_width_m=60000.0)
+            with self.assertRaises(ValueError):
+                compliance.check_boundary_compliance(img, alignment, scale=0)
+            oob_alignment = {"type": "LineString", "coordinates": [[10.0, 20.0], [10.5, 20.5]]}
+            with self.assertRaises(ValueError):
+                compliance.check_boundary_compliance(img, oob_alignment)
 
         self.assertEqual(res["complianceStatus"], "outside_boundary_flagged_for_review")
         self.assertAlmostEqual(res["outsidePct"], 40.0)
@@ -180,6 +195,26 @@ class TestImpact(unittest.TestCase):
             "ecoregionScore",
         })
 
+    def test_impact_direct_validation_guards(self) -> None:
+        mock_ee = MockEEModule()
+        valid_aoi = {
+            "type": "Polygon",
+            "coordinates": [[[77.1, 20.1], [77.2, 20.1], [77.2, 20.2], [77.1, 20.2], [77.1, 20.1]]],
+        }
+        with patch.object(impact, "ee", mock_ee):
+            # Out-of-India route_coords rejected even when aoi_geometry is valid
+            with self.assertRaises(ValueError):
+                impact.assess_ecological_impact(
+                    aoi_geometry=valid_aoi,
+                    route_coords=[[10.0, 20.0], [77.2, 20.2]],
+                )
+            with self.assertRaises(ValueError):
+                impact.assess_ecological_impact(aoi_geometry=valid_aoi, corridor_width_m=55000.0)
+            with self.assertRaises(ValueError):
+                impact.assess_ecological_impact(aoi_geometry=valid_aoi, scale=0)
+            with self.assertRaises(ValueError):
+                impact.assess_ecological_impact(aoi_geometry=valid_aoi, tree_cover_threshold=101)
+
 
 class TestAccuracyAssessment(unittest.TestCase):
     """Tests for scripts/accuracy_assessment.py (Task M2)."""
@@ -225,6 +260,38 @@ class TestAccuracyAssessment(unittest.TestCase):
         self.assertEqual(res["predictionSource"], "gee_hansen_sampleRegions")
         self.assertEqual(res["sampleCount"], 4)
         self.assertTrue(res["meetsTarget"])
+
+    def test_accuracy_validation_guards_and_gain_start_year(self) -> None:
+        self.assertEqual(accuracy_assessment.GAIN_APPLICATION_START_YEAR, 2012)
+        # Reject reserved label_property == "predicted_label", scale <= 0, OOB/non-finite coords
+        with self.assertRaises(ValueError):
+            accuracy_assessment.evaluate_accuracy_metrics(
+                [{"predicted_label": 1}], predicted_labels=[1], label_property="predicted_label"
+            )
+        with self.assertRaises(ValueError):
+            accuracy_assessment.evaluate_accuracy_metrics([1, 0], predicted_labels=[1, 0], scale=0)
+        with self.assertRaises(ValueError):
+            accuracy_assessment.extract_predictions_from_gee(
+                [{"lon": 10.0, "lat": 20.0, "label": 1}], year=2024
+            )
+        with self.assertRaises(ValueError):
+            accuracy_assessment.extract_predictions_from_gee(
+                [{"lon": float("nan"), "lat": 20.0, "label": 1}], year=2024
+            )
+
+        # Verify gain band is only applied for year >= 2012
+        mock_ee = MockEEModule()
+        pts = [{"lon": 77.1, "lat": 20.1, "label": 1}]
+        with patch.dict(sys.modules, {"ee": mock_ee}):
+            mock_ee.tracker.reset()
+            accuracy_assessment.extract_predictions_from_gee(pts, year=2008)
+            ops_2008 = [op for op in mock_ee.tracker.operations if op[0] == "select"]
+            self.assertFalse(any(op[1] == "gain" for op in ops_2008))
+
+            mock_ee.tracker.reset()
+            accuracy_assessment.extract_predictions_from_gee(pts, year=2015)
+            ops_2015 = [op for op in mock_ee.tracker.operations if op[0] == "select"]
+            self.assertTrue(any(op[1] == "gain" for op in ops_2015))
 
 
 class TestTileServerCache(unittest.TestCase):
@@ -277,6 +344,18 @@ class TestTileServerCache(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(len(results), 8)
         self.assertTrue(all(r == b"\x89PNG\r\n\x1a\n" for r in results))
+        # _inflight_locks must be reference-counted and cleaned up after waiters finish
+        self.assertEqual(len(tile_cache.tiles._cache._inflight_locks), 0)
+        self.assertEqual(len(tile_cache.tiles._cache._inflight_waiters), 0)
+
+        # Also verify cleanup when factory raises
+        def _boom() -> bytes:
+            raise RuntimeError("factory failed")
+
+        with self.assertRaises(RuntimeError):
+            tile_cache.get_or_set_tile("forest-cover", 5, 24, 14, _boom, year=2024)
+        self.assertEqual(len(tile_cache.tiles._cache._inflight_locks), 0)
+        self.assertEqual(len(tile_cache.tiles._cache._inflight_waiters), 0)
 
 
 class TestCliDryRuns(unittest.TestCase):

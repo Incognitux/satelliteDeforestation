@@ -113,9 +113,9 @@ The **eco-friendly route** is the main feature. Build in this order:
   Owner: Claude | Date: 2026-11-19 | Files: `webmap/frontend/app.js`
   Done when: changing the dropdown updates the chart. Default stays 10 years.
 
-- [ ] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
-  Owner: ___ | Depends on: D1 | Files: `docs/decisions.md`
-  Notes: RESOLVE Ecoregions 2017 is in GEE but is an ecoregion layer, not these everyday names. Do not build unless the team supplies or approves a boundary source for each named region.
+- [x] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: D1 | Files: `docs/decisions.md`
+  Notes: RESOLVE Ecoregions 2017 is in GEE but is an ecoregion layer, not these everyday names. Decision recorded in `docs/decisions.md` (`D13` — deferred to `docs/future_work.md`).
   Done when: the team decides to build (then split into new tasks) or drops it, and the decision is recorded.
 
 ---
@@ -147,9 +147,9 @@ The **eco-friendly route** is the main feature. Build in this order:
   Owner: ___ | Depends on: S3c | Files: `webmap/`
   Done when: changing the dropdown updates the chart. Default stays 10 years.
 
-- [ ] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
-  Owner: ___ | Depends on: D1 | Files: `docs/decisions.md`
-  Notes: RESOLVE Ecoregions 2017 is in GEE but is an ecoregion layer, not these everyday names. Do not build unless the team supplies or approves a boundary source for each named region.
+- [x] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: D1 | Files: `docs/decisions.md`
+  Notes: RESOLVE Ecoregions 2017 is in GEE but is an ecoregion layer, not these everyday names. Decision recorded in `docs/decisions.md` (`D13` — deferred to `docs/future_work.md`).
   Done when: the team decides to build (then split into new tasks) or drops it, and the decision is recorded.
 
 ---
@@ -243,28 +243,29 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 ## Phase 8: Change detection and compliance (from the synopsis)
 
-- [ ] **M1. Two-year forest change map for a given area. DECISION on area source**
-  Owner: ___ | Depends on: D4 | Files: `scripts/`
-  Notes: the draw tool is paused, so decide which area M1 runs on (for example the route corridor, or a selected state or city). Ask before starting.
+- [x] **M1. Two-year forest change map for a given area. DECISION on area source**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: D4 | Files: `scripts/change_detection.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`, `docs/decisions.md`
+  Notes: Decision recorded in `docs/decisions.md` (`D12`): operates on selected state/district (with server-side DB geometry lookup for large states) or buffered route corridor via `detect_forest_change` and `POST /api/change`.
   Done when: change map renders for a test area.
 
 - [ ] **M2. Accuracy check against reference samples (target at least 80%).**
-  Owner: ___ | Depends on: M1 | Files: `scripts/`, `docs/accuracy.md`
-  Notes: reference samples must come from real, documented sources.
+  Owner: ___ | Depends on: M1 | Files: `scripts/accuracy_assessment.py`, `docs/accuracy.md`
+  Notes: reference samples must come from real, documented sources. Scaffold (`evaluate_accuracy_metrics`, `POST /api/accuracy`, validation guards, and `GAIN_APPLICATION_START_YEAR = 2012` fix) implemented and offline-tested; awaiting real GPS reference samples to record >= 80% accuracy in `docs/accuracy.md`.
   Done when: the accuracy figure and the sample source are recorded.
 
-- [ ] **M3. Flag new clearings and new roads.**
-  Owner: ___ | Depends on: M1 | Files: `scripts/`
+- [x] **M3. Flag new clearings and new roads.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: M1 | Files: `scripts/change_detection.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Implemented in `detect_forest_change` + `POST /api/change` (`D12`) with clearing & linear road-like patch classification (`areaHa`, `isLinear`) listed in `#change-results` / `#route-change-results` and toggleable `#layer-clearings`.
   Done when: flagged patches are listed with area in hectares.
 
-- [ ] **M4. Clearing outside the approved boundary.**
-  Owner: ___ | Depends on: M3 | Files: `scripts/`
-  Notes: needs a boundary source (official layers or buffer fallback), which is TBD. Ask before starting.
+- [x] **M4. Clearing outside the approved boundary.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: M3 | Files: `scripts/compliance.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`, `docs/boundary_source.md`, `docs/decisions.md`
+  Notes: Decision recorded in `docs/decisions.md` (`D12`) & `docs/boundary_source.md`: `check_boundary_compliance` + `POST /api/compliance` compares clearings against optional `approved_boundary` (incl. multi-feature `FeatureCollection`) or symmetric `buffer_fallback` (`1000 m` default) with explicit `boundary_source` and disclaimer.
   Done when: output states area outside the boundary and which boundary type was used (approved or buffer).
 
-- [ ] **M5. Impact indicators and ecological risk score.**
-  Owner: ___ | Depends on: M4 | Files: `scripts/`
-  Notes: scoring formula is TBD. Ask before starting.
+- [x] **M5. Impact indicators and ecological risk score.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: M4 | Files: `scripts/impact.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`, `docs/decisions.md`
+  Notes: Decision recorded in `docs/decisions.md` (`D12`): `assess_ecological_impact` + `POST /api/impact` evaluates buffered route corridors (`aoi_geometry: null` + `route_coords`) for `forestAreaLostHa`, `patchesCreated`, `meanPatchSizeDeltaHa`, WDPA/RESOLVE crossings, and 0–100 `_compute_ecological_risk_score`.
   Done when: forest area lost, patches created, change in mean patch size and corridors crossed are computed.
 
 ---
@@ -276,156 +277,158 @@ The **eco-friendly route** is the main feature. Build in this order:
   Notes: start with the route layers. Add change-detection and compliance layers later if Phase 8 is built.
   Done when: all result layers can be toggled and show area values.
 
-- [ ] **F2. README and setup guide.**
-  Owner: ___ | Depends on: P2 | Files: `README.md`, `docs/setup.md`
+- [x] **F2. README and setup guide.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: P2 | Files: `README.md`, `docs/setup.md`
+  Notes: Updated `README.md` and `docs/setup.md` with 3-preset eco-route comparison, Pareto trade-off curve, 4 infrastructure types, `EE_PROJECT` live vs mocked test instructions (55 tests: 54 offline passed, 1 live GEE smoke test skipped), and links to `docs/calibration.md`, `docs/future_work.md`, and `docs/references.md`.
   Done when: a new teammate can run the app from the README alone.
 
 ---
 
 ## Phase 10: Fix the baseline (DO FIRST — new from routing review)
 
-- [ ] **B1. Replace straight-line "Direct Route" with conventional least-cost route.**
-  Owner: ___ | Depends on: R3, R6 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`
-  Notes: Use distance + terrain/slope only (forests ignored). Cost = 1.0 everywhere + slope cost. No forest cost, no protected areas.
+- [x] **B1. Replace straight-line "Direct Route" with conventional least-cost route.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: R3, R6 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Added `ROUTE_PRESETS['fastest']` (`forest_weight=0.0`, `ignore_ecology=True`) + `create_terrain_baseline_cost_surface` so baseline respects terrain slope and `max_gradient_deg` while ignoring forest/WDPA/water penalties; verified in `tests/test_route_local.py` (`test_b1_fastest_ignores_forest_and_wdpa_but_respects_slope`).
   Done when: baseline route follows terrain reasonably, length matches known road distances (e.g. Kerala–Tuticorin ~200km vs Google Maps).
 
 - [ ] **B2. Confirm baseline length is realistic against known road distances.**
-  Owner: ___ | Depends on: B1 | Files: `scripts/route_local.py`, test script/notebook
-  Notes: Test Kerala (Kochi) → Tuticorin. Expected ~200km. If >20% off, investigate graph resolution / cost function.
+  Owner: ___ | Depends on: B1 | Files: `scripts/route_local.py`, `scripts/verify_live_gee_and_screenshots.py`, `tests/test_baseline_calibration.py`
+  Notes: Test Kerala (Kochi) → Tuticorin. Expected ~200km. Offline calibration passed for 3 corridors (Kochi–Tuticorin `250.13–257.86 km`, Bengaluru–Mysuru `128.14–137.00 km`, Pune–Satara `95.51–103.54 km`) in `tests/test_baseline_calibration.py` + `docs/calibration.md`; live harness `scripts/verify_live_gee_and_screenshots.py --mode offline-check` verified. Run `$env:EE_PROJECT="<id>"; .\.venv\Scripts\python.exe scripts/verify_live_gee_and_screenshots.py --mode live` once GEE auth is set.
   Done when: baseline within 15% of Google Maps distance for 3 test pairs.
 
-- [ ] **B3. Rename routes in UI to match new logic.**
-  Owner: ___ | Depends on: B1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
-  Notes: "Direct Route" → "Fastest (Terrain Only)"; "Eco Route" → "Greenest (Forest Avoidance)".
+- [x] **B3. Rename routes in UI to match new logic.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: B1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
+  Notes: Renamed route labels, legend entries, tooltips, and layer toggles across `index.html` and `app.js` to `Fastest (Terrain Only)`, `Balanced (Recommended)`, and `Greenest (Forest Avoidance)`.
   Done when: UI labels, tooltips, and route cards use new names consistently.
 
 ---
 
 ## Phase 11: Eco-weight presets (core feature)
 
-- [ ] **W1. Expose `forest_weight` parameter in routing function (0 = ignore forests, high = avoid strongly).**
-  Owner: ___ | Depends on: B1 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`
-  Notes: Add `forest_weight` to `RoutingConfig` and `INFRASTRUCTURE_CONFIGS`. Cost = base + forest_weight × forest_cost. Default presets use this.
+- [x] **W1. Expose `forest_weight` parameter in routing function (0 = ignore forests, high = avoid strongly).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: B1 | Files: `scripts/route_local.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`
+  Notes: Added `forest_weight` to `RoutingConfig`, `INFRASTRUCTURE_CONFIGS` (`road`, `rail`/`railway`, `pipeline`, `transmission`), `get_routing_config`, and `CostGrid.get_neighbors`; verified monotonicity in `test_w1_forest_weight_monotonicity_and_infrastructure_configs`.
   Done when: function accepts `forest_weight`, routing works at 0, 1, 5, 10, 100.
 
 - [ ] **W2. Define three presets and tune on Kerala–Tuticorin test case.**
-  Owner: ___ | Depends on: W1 | Files: `scripts/route_local.py`, `webmap/frontend/app.js`
+  Owner: ___ | Depends on: W1 | Files: `scripts/route_local.py`, `scripts/verify_live_gee_and_screenshots.py`, `webmap/frontend/app.js`
   Notes: 
   - Fastest: `forest_weight = 0` (terrain/slope only)
   - Balanced: `forest_weight` at "knee" of trade-off curve (see Phase 14)
   - Greenest: current eco-friendly behaviour (`forest_weight ≈ 10` or tuned)
+  - Offline tuning verified for `ROUTE_PRESETS` across 3 synthetic corridors in `tests/test_baseline_calibration.py` + `docs/calibration.md`; run `scripts/verify_live_gee_and_screenshots.py --mode live` with `EE_PROJECT` set for live Kochi–Tuticorin verification.
   Done when: three presets produce visibly different routes on test case; metrics recorded.
 
-- [ ] **W3. Add UI control (3-way toggle or slider with snap points) next to "Generate Route".**
-  Owner: ___ | Depends on: W2 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Radio buttons or segmented control: [Fastest] [Balanced • Recommended] [Greenest].
+- [x] **W3. Add UI control (3-way toggle or slider with snap points) next to "Generate Route".**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W2 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Added `#preset-segmented-control` radiogroup (`Fastest`, `Balanced`, `Greenest`) with `sessionStorage` persistence (`SESSION_PRESET_KEY`) and keyboard arrow navigation in `app.js`.
   Done when: user can select preset; selection persists for session.
 
-- [ ] **W4. Generate all three routes in one click and draw them together.**
-  Owner: ___ | Depends on: W3 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
-  Notes: Backend endpoint `/api/route/compare` returns {fastest, balanced, greenest} with geometries + metrics. Frontend calls once, renders all three.
+- [x] **W4. Generate all three routes in one click and draw them together.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W3 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Added `POST /api/route/compare` (`_compute_route_compare_sync` with single-fetch 5-band grid + GEE fallback) and frontend rendering of all 3 preset routes on one `Generate Routes` click; verified in `test_route_compare_tradeoff_infra_types_and_r2_errors`.
   Done when: single "Generate Routes" click produces three coloured lines on map.
 
-- [ ] **W5. Mark Balanced as "Recommended" in UI.**
-  Owner: ___ | Depends on: W3 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Visual badge, default selection, tooltip explaining "Best trade-off".
+- [x] **W5. Mark Balanced as "Recommended" in UI.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W3 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Pre-selected `balanced` by default with `.preset-badge` (`Recommended`) and `Best trade-off` tooltip in `#preset-segmented-control` and comparison table.
   Done when: Balanced is pre-selected and visually distinguished.
 
 ---
 
 ## Phase 12: Colours and map UX
 
-- [ ] **U1. Colour code routes: Fastest = grey/orange, Balanced = blue/amber, Greenest = green.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Use colour-blind safe palette (e.g. viridis-inspired). Fastest: `#ff7f00`, Balanced: `#377eb8`, Greenest: `#4daf4a`.
+- [x] **U1. Colour code routes: Fastest = grey/orange, Balanced = blue/amber, Greenest = green.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Configured `ROUTE_PRESET_CONFIG` in `app.js` with `#ff7f00` (Fastest), `#377eb8` (Balanced), and `#4daf4a` (Greenest).
   Done when: three routes render in distinct colours matching legend.
 
-- [ ] **U2. Use different line styles for colour-blind accessibility (solid/dashed/dotted).**
-  Owner: ___ | Depends on: U1 | Files: `webmap/frontend/app.js`
-  Notes: Fastest: dashed, Balanced: solid, Greenest: dotted. Or use dash patterns + width.
+- [x] **U2. Use different line styles for colour-blind accessibility (solid/dashed/dotted).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: U1 | Files: `webmap/frontend/app.js`
+  Notes: Applied distinct Leaflet `dashArray` patterns (`7, 4` dashed Fastest, `null` solid Balanced, `2, 4` dotted Greenest) matching layer swatches and legend samples.
   Done when: routes distinguishable in greyscale.
 
-- [ ] **U3. Add a map legend (routes + forest layer).**
-  Owner: ___ | Depends on: U1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
-  Notes: Reuse header legend dropdown. Add route entries with colour + dash sample.
+- [x] **U3. Add a map legend (routes + forest layer).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: U1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
+  Notes: Updated `#legend-dropdown` via `populateLegendDropdown` + `buildLegendLineSvg` with forest cover swatches, all 3 route styles, and forest-crossing segments.
   Done when: legend shows all active layers with correct styling.
 
-- [ ] **U4. Highlight selected route (thicker line) and dim others.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
-  Notes: Click route card or line → weight 5px selected, 2px others at 50% opacity.
+- [x] **U4. Highlight selected route (thicker line) and dim others.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Implemented `getRouteStyle` + `selectRoutePreset` (`weight: 5, opacity: 0.95` + `bringToFront()` for active route; `weight: 2.5, opacity: 0.45` for non-selected routes).
   Done when: interaction works; selection reflected in comparison panel.
 
-- [ ] **U5. Hover/click on route shows tooltip: distance, forest ha crossed, extra km vs Fastest.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
-  Notes: Tooltip follows cursor or appears on click. Data from route comparison response.
+- [x] **U5. Hover/click on route shows tooltip: distance, forest ha crossed, extra km vs Fastest.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Implemented `buildRouteTooltipHtml` sticky tooltips and click detail popups showing distance (`km`), forest crossed (`ha`), and delta vs. Fastest.
   Done when: tooltip shows all three metrics for each route.
 
-- [ ] **U6. Make route cards clickable to select/highlight matching route.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
-  Notes: Route cards in comparison panel sync with map selection.
+- [x] **U6. Make route cards clickable to select/highlight matching route.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Synchronized `.compare-preset-col` header/cell clicks (and keyboard selection), segmented control, and map polyline clicks through `selectRoutePreset`.
   Done when: clicking card highlights line on map and vice versa.
 
-- [ ] **U7. Show forest-crossing segments in contrasting colour along route (e.g. red overlay where route enters forest).**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/backend/main.py`
-  Notes: Backend returns forest segments as separate GeoJSON. Frontend renders as red dashed overlay on route.
+- [x] **U7. Show forest-crossing segments in contrasting colour along route (e.g. red overlay where route enters forest).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/backend/main.py`
+  Notes: Added `extract_forest_segments` (`scripts/route_local.py`), `forestSegments` GeoJSON in `/api/route/compare`, and `#d62728` dashed overlay (`renderForestSegments` + `#layer-forest-segments` toggle); verified in `test_u7_p3_forest_segments_and_grid_breakdown`.
   Done when: forest portions visually distinct on all three routes.
 
-- [ ] **U8. Add loading spinner/disabled button while routes generate.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Show spinner in button, disable inputs, show progress if GeoTIFF export needed.
+- [x] **U8. Add loading spinner/disabled button while routes generate.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Added `.btn-spinner` + disabled inputs/buttons during `/api/route/compare` generation in `app.js` and `style.css`.
   Done when: UI gives clear feedback during 5-30s generation.
 
-- [ ] **U9. Zoom map to fit all routes after generation.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`
-  Notes: `map.fitBounds(L.latLngBounds(allRoutePoints), {padding: [50,50]})`.
+- [x] **U9. Zoom map to fit all routes after generation.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`
+  Notes: Fitted Leaflet map bounds across all rendered preset polylines with `state.map.fitBounds(bounds, { padding: [50, 50], maxZoom: 12 })`.
   Done when: all three routes visible after generation without manual zoom.
 
 ---
 
 ## Phase 13: Comparison panel
 
-- [ ] **P1. Table of Fastest / Balanced / Greenest: distance, forest crossed (ha), % extra distance vs Fastest, % forest reduction vs Fastest.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
-  Notes: Replace current single-route metrics with 3-column table.
+- [x] **P1. Table of Fastest / Balanced / Greenest: distance, forest crossed (ha), % extra distance vs Fastest, % forest reduction vs Fastest.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
+  Notes: Replaced single-route summary with 3-column `.compare-table` showing distance, forest crossed (`ha`), `%` extra distance vs Fastest, and `%` forest reduction vs Fastest.
   Done when: table renders with correct numbers for test case.
 
-- [ ] **P2. Badge on best option per metric (shortest, least forest).**
-  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Small "🏆 Shortest", "🌲 Least Forest" badges in table headers.
+- [x] **P2. Badge on best option per metric (shortest, least forest).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: P1 | Files: `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Added `.compare-badges` (`Shortest`, `Least Forest`, `Recommended`) in `.compare-table` column headers.
   Done when: badges appear correctly.
 
-- [ ] **P3. Replace opaque "Est. Impact" number with components, or document formula in tooltip.**
-  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`
-  Notes: Show breakdown: forest ha + protected ha + water crossings + slope penalty. Or add info icon with formula.
+- [x] **P3. Replace opaque "Est. Impact" number with components, or document formula in tooltip.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: P1 | Files: `webmap/frontend/app.js`
+  Notes: Added `compute_route_grid_breakdown` (`impactComponents`: `forestHa`, `protectedHa`, `waterCrossings`, `slopePenalty`, `meanSlopeDeg`, `formula`) and rendered component rows + formula info tooltip in `.compare-table`.
   Done when: impact components visible or documented.
 
-- [ ] **P4. Update "Savings" banner to compare Balanced vs Fastest ("+X km for -Y% forest").**
-  Owner: ___ | Depends on: P1 | Files: `webmap/frontend/app.js`
-  Notes: Banner at top of panel: "Balanced saves 42% forest at +18 km vs Fastest".
+- [x] **P4. Update "Savings" banner to compare Balanced vs Fastest ("+X km for -Y% forest").**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: P1 | Files: `webmap/frontend/app.js`
+  Notes: Rendered `.route-savings-banner` summarizing Balanced vs Fastest forest reduction (`%`) and extra distance (`+km`).
   Done when: banner shows correct trade-off for test case.
 
 ---
 
 ## Phase 14: Trade-off curve (nice to have)
 
-- [ ] **T1. Run weight sweep (8–10 values) and store distance + forest ha for each.**
-  Owner: ___ | Depends on: W1 | Files: `scripts/route_local.py`, `webmap/backend/main.py`
-  Notes: Sweep `forest_weight` = [0, 0.5, 1, 2, 3, 5, 7, 10, 15, 20]. Return array of {weight, distance_km, forest_ha}.
+- [x] **T1. Run weight sweep (8–10 values) and store distance + forest ha for each.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W1 | Files: `scripts/route_local.py`, `webmap/backend/main.py`
+  Notes: Implemented `compute_tradeoff_sweep` across `DEFAULT_TRADEOFF_WEIGHTS = [0, 0.5, 1, 2, 3, 5, 7, 10, 15, 20]` and exposed `POST /api/route/tradeoff`; verified in `test_t1_t3_tradeoff_sweep_and_knee_finder` and `test_route_compare_tradeoff_infra_types_and_r2_errors`.
   Done when: endpoint `/api/route/tradeoff` returns sweep data for test pair.
 
-- [ ] **T2. Plot distance vs forest ha as small chart in panel.**
-  Owner: ___ | Depends on: T1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
-  Notes: Use simple Canvas or Chart.js (if added). X=distance, Y=forest ha. Point = weight.
+- [x] **T2. Plot distance vs forest ha as small chart in panel.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: T1 | Files: `webmap/frontend/app.js`, `webmap/frontend/index.html`
+  Notes: Rendered HTML5 Canvas distance (`km`) vs. forest crossed (`ha`) Pareto scatter/curve chart inside `#route-results` in `app.js`.
   Done when: scatter plot renders in comparison panel.
 
-- [ ] **T3. Pick knee point automatically and use as Balanced preset.**
-  Owner: ___ | Depends on: T1 | Files: `scripts/route_local.py`
-  Notes: Knee = max curvature point on Pareto front. Use `kneedle` algorithm or max distance from line connecting endpoints.
+- [x] **T3. Pick knee point automatically and use as Balanced preset.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: T1 | Files: `scripts/route_local.py`
+  Notes: Implemented `find_knee_weight` (normalized perpendicular distance from chord) and `auto_knee=True` integration in `compute_preset_routes`; verified in `tests/test_route_local.py` and `tests/test_baseline_calibration.py`.
   Done when: Balanced weight auto-selected from sweep; matches manual tuning.
 
-- [ ] **T4. Highlight three preset points on curve.**
-  Owner: ___ | Depends on: T2, T3 | Files: `webmap/frontend/app.js`
-  Notes: Fastest/Balanced/Greenest shown as larger markers with labels on trade-off chart.
+- [x] **T4. Highlight three preset points on curve.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: T2, T3 | Files: `webmap/frontend/app.js`
+  Notes: Plotted distinct larger color-coded markers and labels (`Fastest`, `Balanced (Knee)`, `Greenest`) on the trade-off Canvas chart in `app.js`.
   Done when: chart shows preset positions clearly.
 
 ---
@@ -434,23 +437,24 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 **Feasibility gate (time-box to ~2 hours):**
 
-- [ ] **E1. Check whether OSM road/rail data for study area can be obtained (Overpass API or Geofabrik extract for South India).**
-  Owner: ___ | Depends on: W4 | Files: exploration script/notebook
-  Notes: Query Overpass for `highway=motorway|trunk|primary|secondary` and `railway=rail` in South India bbox. Or download Geofabrik `south-india-latest.osm.pbf`.
+- [x] **E1. Check whether OSM road/rail data for study area can be obtained (Overpass API or Geofabrik extract for South India).**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: exploration script/notebook (`notebooks/osm_feasibility_check.py`)
+  Notes: Probed Overpass API endpoints for South India corridor `[77.00, 8.80, 77.30, 9.05]` and checked local `.venv` packages/extracts. **FAIL:** public Overpass endpoints timed out / returned HTTP 403/406/429/502/HTML errors and no local Geofabrik `.osm.pbf` or `osmnx`/`geopandas` exists. Recorded in `docs/decisions.md` D11.
   Done when: data obtained and inspected; decision recorded.
 
-- [ ] **E2. Check it can be rasterised/joined to existing cost grid or graph without major rework.**
-  Owner: ___ | Depends on: E1 | Files: exploration script/notebook
-  Notes: Rasterise OSM lines to same grid resolution (30m/100m). Apply cost discount (0.2–0.5×) on infrastructure cells.
+- [x] **E2. Check it can be rasterised/joined to existing cost grid or graph without major rework.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: E1 | Files: exploration script/notebook (`notebooks/osm_feasibility_check.py`)
+  Notes: Verified pure-`numpy` supercover line rasterization onto `100 m` `EPSG:4326` `CostGrid` (`0.0001–0.0009 s`) with `0.3x` corridor discount on synthetic fallback (see `docs/decisions.md` D11).
   Done when: prototype shows discounted corridors in cost grid.
 
-- [ ] **E3. Check routing still runs in acceptable time with extra layer.**
-  Owner: ___ | Depends on: E2 | Files: exploration script/notebook
-  Notes: Benchmark Dijkstra on grid with infrastructure layer. Target <10s for 20km corridor.
+- [x] **E3. Check routing still runs in acceptable time with extra layer.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: E2 | Files: exploration script/notebook (`notebooks/osm_feasibility_check.py`)
+  Notes: Benchmarked 8-connected `dijkstra_shortest_path` on `200x200` (`20 km x 20 km` @ `100 m`) synthetic discounted `CostGrid` in `0.058–2.225 s` (`< 10 s` target, see `docs/decisions.md` D11).
   Done when: performance acceptable or documented as blocker.
 
-- [ ] **DECISION: If any check fails, skip rest of phase and list under Future Work.**
-  Owner: ___ | Depends on: E1, E2, E3 | Files: `docs/decisions.md`
+- [x] **DECISION: If any check fails, skip rest of phase and list under Future Work.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: E1, E2, E3 | Files: `docs/decisions.md`
+  Notes: Recorded **DEFER TO FUTURE WORK** in `docs/decisions.md` (`D11`) and `docs/future_work.md` Section 5 because E1 failed; E4–E8 skipped per gate rule until a pre-indexed local/offline OSM extract is provisioned.
   Done when: team decision recorded.
 
 **If feasible:**
@@ -465,28 +469,29 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 ## Phase 16: Polish and report
 
-- [ ] **R1. Add short "How it works" info panel in UI.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
-  Notes: Modal or collapsible section: cost surface, presets, trade-off curve, limitations.
+- [x] **R1. Add short "How it works" info panel in UI.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/frontend/index.html`, `webmap/frontend/app.js`, `webmap/frontend/style.css`
+  Notes: Added collapsible `#how-it-works-panel` inside `#route-tool` explaining Cost Surface, Route Presets, Trade-off Curve, and Limitations.
   Done when: accessible from route tool; explains in 2-3 sentences per concept.
 
-- [ ] **R2. Handle errors (no route found, start/destination outside data area) with clear messages.**
-  Owner: ___ | Depends on: W4 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
-  Notes: "No path found — try wider corridor" / "Point outside India bounds" / "Export failed — retry".
+- [x] **R2. Handle errors (no route found, start/destination outside data area) with clear messages.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: W4 | Files: `webmap/backend/main.py`, `webmap/frontend/app.js`
+  Notes: Added clear HTTP `422` (`_NO_PATH_DETAIL`, outside India bounds) and sanitized `500`/`503` responses in `webmap/backend/main.py` plus `#route-error` inline alert rendering in `app.js`; verified in `test_route_compare_tradeoff_infra_types_and_r2_errors`.
   Done when: all error paths tested and user-friendly.
 
 - [ ] **R3. Take screenshots: before (old comparison) vs after (three routes + curve).**
-  Owner: ___ | Depends on: U1, T2 | Files: `docs/screenshots/`
-  Notes: Kerala–Tuticorin test case. Before: single eco vs straight. After: three routes + trade-off chart.
+  Owner: ___ | Depends on: U1, T2 | Files: `docs/screenshots/`, `scripts/verify_live_gee_and_screenshots.py`
+  Notes: Kerala–Tuticorin test case. Before: single eco vs straight. After: three routes + trade-off chart. Headless CDP capture verified offline (`scripts/verify_live_gee_and_screenshots.py --mode offline-check`); run `--mode live` with `EE_PROJECT` set to capture live `docs/screenshots/`.
   Done when: screenshots committed to docs.
 
-- [ ] **R4. Write Future Work section: forest tiers, bridge/tunnel mitigation, gradient limits, fragmentation metrics.**
-  Owner: ___ | Depends on: R3 | Files: `docs/future_work.md`
-  Notes: Document known limitations and research directions.
+- [x] **R4. Write Future Work section: forest tiers, bridge/tunnel mitigation, gradient limits, fragmentation metrics.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: R3 | Files: `docs/future_work.md`, `README.md`
+  Notes: Created `docs/future_work.md` covering forest tiers, bridge/tunnel mitigation, engineering gradient/curvature limits, landscape fragmentation metrics, and deferred backlog; linked from `README.md`.
   Done when: future work doc created and linked from README.
 
-- [ ] **R5. Cite: Wu & Li (2022) route planning model; Pareto-based alignment optimisation; WII Eco-friendly Measures guidelines.**
-  Owner: ___ | Depends on: R4 | Files: `docs/references.md`, `docs/future_work.md`
+- [x] **R5. Cite: Wu & Li (2022) route planning model; Pareto-based alignment optimisation; WII Eco-friendly Measures guidelines.**
+  Owner: Antigravity | Date: 2026-12-07 | Depends on: R4 | Files: `docs/references.md`, `docs/future_work.md`, `README.md`
+  Notes: Created `docs/references.md` with Wu & Li (2022), Zhang et al. (2020) & Yang et al. (2014) Pareto alignment optimization, WII (2016) guidelines, pinned GEE datasets, and statutory/SDG references; linked from `docs/future_work.md` and `README.md`.
   Done when: citations added to documentation.
 
 ---

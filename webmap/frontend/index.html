@@ -78,9 +78,9 @@
   </aside>
 
   <!-- Right Pane: Route Tool -->
-  <aside id="route-tool" class="pane right hidden" role="complementary" aria-label="Route tool">
+  <aside id="route-tool" class="pane right route-pane hidden" role="complementary" aria-label="Route tool">
     <div class="pane-header">
-      <h2>Route</h2>
+      <h2>Route Comparison</h2>
       <button id="close-route" class="pane-close" aria-label="Close route pane">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -91,7 +91,7 @@
           <label for="start-point">Start</label>
           <div class="input-with-icon">
             <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
-            <input type="text" id="start-point" placeholder="Click map or enter lat,lon" readonly aria-describedby="start-hint">
+            <input type="text" id="start-point" placeholder="Click map to set start" readonly aria-describedby="start-hint">
           </div>
           <span id="start-hint" class="input-hint">Click on map to set</span>
         </div>
@@ -99,7 +99,7 @@
           <label for="end-point">Destination</label>
           <div class="input-with-icon">
             <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-            <input type="text" id="end-point" placeholder="Click map or enter lat,lon" readonly aria-describedby="end-hint">
+            <input type="text" id="end-point" placeholder="Click map to set destination" readonly aria-describedby="end-hint">
           </div>
           <span id="end-hint" class="input-hint">Click on map to set</span>
         </div>
@@ -120,13 +120,12 @@
         <details class="advanced-options" id="advanced-routing-options">
           <summary>Advanced Routing Options</summary>
           <div class="advanced-options-grid">
-            <div class="input-group">
+            <div class="input-group advanced-full">
               <label for="routing-mode">Routing Mode</label>
               <div class="select-wrapper">
                 <select id="routing-mode">
-                  <option value="local">Local Dijkstra (2km buffer, fast)</option>
-                  <option value="gee_detour">GEE Detour (MVP, instant)</option>
-                  <option value="geotiff">GeoTIFF Export (20km buffer, best quality)</option>
+                  <option value="local" selected>Local A* Multi-Preset Comparison (Recommended)</option>
+                  <option value="gee_detour">GEE Detour Fallback</option>
                 </select>
                 <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
               </div>
@@ -135,17 +134,17 @@
               <label for="routing-buffer">Search Corridor (km)</label>
               <div class="input-with-icon">
                 <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="number" id="routing-buffer" min="2" max="50" step="1" value="20" aria-describedby="buffer-hint">
+                <input type="number" id="routing-buffer" min="1" max="50" step="1" value="20" aria-describedby="buffer-hint">
               </div>
-              <span id="buffer-hint" class="input-hint">Wider = better alternatives (GeoTIFF mode only)</span>
+              <span id="buffer-hint" class="input-hint">Wider corridor = better detours (1–50 km)</span>
             </div>
             <div class="input-group">
               <label for="routing-resolution">Resolution (m)</label>
               <div class="select-wrapper">
                 <select id="routing-resolution">
-                  <option value="30">30m (high detail, large files)</option>
-                  <option value="100" selected>100m (recommended balance)</option>
-                  <option value="200">200m (faster, less detail)</option>
+                  <option value="30">30m (high detail)</option>
+                  <option value="100" selected>100m (recommended)</option>
+                  <option value="200">200m (faster)</option>
                 </select>
                 <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
               </div>
@@ -169,15 +168,62 @@
               </label>
             </div>
           </div>
-          <div id="geotiff-status" class="geotiff-status hidden"></div>
         </details>
+
+        <!-- W3/W5: 3-way Route Preset Segmented Control -->
+        <div class="preset-selector-group">
+          <div class="preset-selector-header">
+            <span class="preset-selector-label" id="preset-selector-label">Focus Route Preset</span>
+            <span class="preset-selector-hint" title="Best trade-off: automatically tuned knee point between distance and forest preservation">Best trade-off</span>
+          </div>
+          <div id="preset-segmented-control" class="segmented-control" role="radiogroup" aria-labelledby="preset-selector-label">
+            <button type="button" class="segment-btn" role="radio" aria-checked="false" data-preset="fastest" title="Fastest (Terrain Only): ignores forest penalty">
+              <span class="segment-dot" style="background: #ff7f00;"></span>
+              <span class="segment-title">Fastest</span>
+            </button>
+            <button type="button" class="segment-btn active" role="radio" aria-checked="true" data-preset="balanced" title="Best trade-off: dynamically tuned knee point balancing distance and forest preservation">
+              <span class="segment-dot" style="background: #377eb8;"></span>
+              <span class="segment-title">Balanced</span>
+              <span class="preset-badge">Recommended</span>
+            </button>
+            <button type="button" class="segment-btn" role="radio" aria-checked="false" data-preset="greenest" title="Greenest (Forest Avoidance): maximum forest &amp; ecological protection">
+              <span class="segment-dot" style="background: #4daf4a;"></span>
+              <span class="segment-title">Greenest</span>
+            </button>
+          </div>
+        </div>
 
         <div class="form-actions">
           <button type="button" id="clear-route" class="btn btn-secondary" disabled>Clear</button>
-          <button type="submit" id="generate-route" class="btn btn-primary" disabled>Generate Route</button>
+          <button type="submit" id="generate-route" class="btn btn-primary" disabled>Generate Routes</button>
         </div>
+        <div id="route-error" class="inline-error hidden" role="alert"></div>
       </form>
       <div id="route-results" class="route-results hidden" aria-live="polite"></div>
+
+      <!-- R1: How it works info panel -->
+      <details id="how-it-works-panel" class="how-it-works">
+        <summary>How it works</summary>
+        <div class="how-it-works-body">
+          <div class="how-it-works-item">
+            <h5>1. Cost Surface</h5>
+            <p>Each grid cell (30–200 m) combines Sentinel-2/Hansen tree cover, terrain slope, WDPA protected areas, and river crossings into a traversal cost tailored to the selected infrastructure type. Straight lines are never forced through impassable slopes or core reserves when a corridor detour exists.</p>
+          </div>
+          <div class="how-it-works-item">
+            <h5>2. Route Presets</h5>
+            <p><strong>Fastest (Terrain Only)</strong> minimizes distance and slope without ecological penalties. <strong>Balanced (Recommended)</strong> uses the Pareto knee weight for the best trade-off, while <strong>Greenest (Forest Avoidance)</strong> applies high forest and protected-area weights.</p>
+          </div>
+          <div class="how-it-works-item">
+            <h5>3. Trade-off Curve</h5>
+            <p>Sweeping the forest avoidance weight across a single fetched corridor grid maps distance (km) against forest crossed (ha). The Balanced knee point marks where extra detour distance stops yielding substantial forest savings.</p>
+          </div>
+          <div class="how-it-works-item">
+            <h5>4. Limitations</h5>
+            <p>Results depend on corridor width, grid resolution, and satellite tree-cover datasets (measuring area in ha, not tree counts). Outputs are early-stage screening evidence for review, not legal findings or final engineering alignments.</p>
+          </div>
+        </div>
+      </details>
+
       <section id="route-assessment-panel" class="analysis-section hidden" aria-label="Impact and compliance assessment">
         <div class="analysis-title">Impact &amp; Compliance Review</div>
         <div class="input-group compact">
@@ -259,18 +305,26 @@
         </fieldset>
 
         <fieldset class="layer-group" id="route-layers-group" hidden>
-          <legend>Routes</legend>
+          <legend>Routes &amp; Forest Crossings</legend>
           <label class="layer-toggle">
-            <input type="checkbox" id="layer-eco-route" data-layer="route">
-            <span class="layer-label">Eco-Friendly Route</span>
+            <input type="checkbox" id="layer-fastest-route" data-layer="routeFastest">
+            <span class="layer-swatch-line" style="border-top: 3px dashed #ff7f00;"></span>
+            <span class="layer-label">Fastest (Terrain Only)</span>
           </label>
           <label class="layer-toggle">
-            <input type="checkbox" id="layer-direct-route" data-layer="routeDirect">
-            <span class="layer-label">Direct Route</span>
+            <input type="checkbox" id="layer-balanced-route" data-layer="routeBalanced">
+            <span class="layer-swatch-line" style="border-top: 3px solid #377eb8;"></span>
+            <span class="layer-label">Balanced (Recommended)</span>
           </label>
-          <label class="layer-toggle" id="layer-alt-route-row" hidden>
-            <input type="checkbox" id="layer-alt-route" data-layer="routeAlt">
-            <span class="layer-label">Alternative Routes</span>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-greenest-route" data-layer="routeGreenest">
+            <span class="layer-swatch-line" style="border-top: 3px dotted #4daf4a;"></span>
+            <span class="layer-label">Greenest (Forest Avoidance)</span>
+          </label>
+          <label class="layer-toggle">
+            <input type="checkbox" id="layer-forest-segments" data-layer="forestSegments">
+            <span class="layer-swatch-line" style="border-top: 3px dashed #d62728;"></span>
+            <span class="layer-label">Forest-Crossing Segments</span>
           </label>
         </fieldset>
 

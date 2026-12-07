@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Python `3.10+` (`pyproject.toml`; CI pinned to Python `3.14`)
+- Python `3.10+` (`pyproject.toml`, tested on Python `3.14`)
 - Google Cloud project with Earth Engine API enabled
 - Earth Engine account registered (https://earthengine.google.com/)
 
@@ -75,19 +75,19 @@ This opens a browser for OAuth authorization and caches credentials locally.
 
 ## Running the Backend & Offline Tests
 
-Start the FastAPI web server (serves the frontend at `http://localhost:8000`):
+Start the FastAPI web server (serves the frontend at `http://localhost:8000`). Live GEE routes (`/api/route`, `/api/route/compare`, `/api/route/tradeoff`), `/tiles/*` proxies, and live `/api/metrics` jobs require `EE_PROJECT` (and GEE credentials) in your environment; cached state/district boundaries (`/api/states`, `/api/districts`) and `/health` work even before GEE is initialized:
 
 ```bash
 python -m webmap.backend.main
 ```
 
-Run the offline unit and API wiring test suite (uses mocked Earth Engine, no GEE auth required):
+Run the test suite (**55 tests total**: 54 offline unit, calibration, and API wiring tests pass with mocked Earth Engine without `EE_PROJECT`; 1 optional live GEE smoke test `test_live_gee_kochi_tuticorin_calibration_smoke` skips cleanly when `EE_PROJECT` is unset):
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-### Code Quality & CI Gates
+### Code Quality & Verification Checks
 
 ```bash
 # Lint (E, F, W rules in pyproject.toml)
