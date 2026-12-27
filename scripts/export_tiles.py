@@ -50,12 +50,24 @@ class ExportSpec:
     crs: str
     year: int
     infrastructure_type: str = "road"
-    tree_cover_threshold: int = 10
+    tree_cover_threshold: int = 30
     max_pixels: int = int(1e13)
 
     @property
     def gcs_uri(self) -> str:
         return f"gs://{self.bucket}/{self.file_name_prefix}.tif"
+
+
+def _normalize_infrastructure_type(infrastructure_type: str) -> str:
+    norm = (infrastructure_type or "").strip().lower()
+    if norm in ("rail", "railway"):
+        return "rail"
+    if norm in ("road", "pipeline", "transmission"):
+        return norm
+    raise ValueError(
+        f"Unsupported infrastructure_type '{infrastructure_type}'. "
+        "Choose from ('road', 'rail', 'railway', 'pipeline', 'transmission')."
+    )
 
 
 def build_export_specs(
@@ -65,13 +77,14 @@ def build_export_specs(
     year: int,
     infrastructure_type: str = "road",
     scale_override: Optional[int] = None,
-    tree_cover_threshold: int = 10,
+    tree_cover_threshold: int = 30,
 ) -> List[ExportSpec]:
     """Build deterministic COG export specifications for the requested layers."""
     if year < 2000 or year > 2024:
         raise ValueError(f"year must be between 2000 and 2024, got {year}")
     if "forest-loss" in layers and year < 2001:
         raise ValueError("forest-loss requires year >= 2001")
+    norm_infra = _normalize_infrastructure_type(infrastructure_type)
 
     clean_prefix = prefix.strip("/")
     specs: List[ExportSpec] = []
@@ -110,15 +123,15 @@ def build_export_specs(
             specs.append(
                 ExportSpec(
                     layer=layer,
-                    description=f"fw_cog_cost_surface_{infrastructure_type}_{year}",
+                    description=f"fw_cog_cost_surface_{norm_infra}_{year}",
                     bucket=bucket,
                     file_name_prefix=(
-                        f"{clean_prefix}/cost_surface/{year}/cost_{infrastructure_type}_{year}"
+                        f"{clean_prefix}/cost_surface/{year}/cost_{norm_infra}_{year}"
                     ),
                     scale=scale,
                     crs="EPSG:4326",
                     year=year,
-                    infrastructure_type=infrastructure_type,
+                    infrastructure_type=norm_infra,
                     tree_cover_threshold=tree_cover_threshold,
                 )
             )
@@ -173,8 +186,9 @@ def _build_ee_image(spec: ExportSpec, region: Any) -> Any:
             .clip(region)
         )
     if spec.layer == "cost-surface":
+        infra = _normalize_infrastructure_type(spec.infrastructure_type)
         cost = create_composite_cost_surface(spec.year, region=region)
-        if spec.infrastructure_type == "rail":
+        if infra == "rail":
             slope_cost = create_slope_cost_surface(region=region, max_slope_cost=15.0)
             cost = cost.add(slope_cost.multiply(0.5))
         return cost.toFloat().clip(region)
@@ -308,14 +322,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--infrastructure-type",
         default="road",
-        choices=["road", "rail"],
+        choices=["road", "rail", "pipeline", "transmission"],
         help="Infrastructure type for cost-surface export (default: road).",
     )
     parser.add_argument(
         "--tree-cover-threshold",
         type=int,
-        default=10,
-        help="Hansen treeCover2000 percent threshold (default: 10).",
+        default=30,
+        help="Hansen treeCover2000 percent threshold (default: 30).",
     )
     parser.add_argument(
         "--scale",

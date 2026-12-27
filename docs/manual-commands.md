@@ -24,7 +24,7 @@ Quick reference for development, API testing, CLI utilities, and offline verific
 ### Start Backend with Auto-Reload (Development)
 
 ```bash
-python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn webmap.backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ---
@@ -41,9 +41,19 @@ python -m unittest discover -s tests -v
 
 ```bash
 ruff check .
-mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py scripts/verify_live_gee_and_screenshots.py scripts/route.py scripts/route_local.py tile_server --ignore-missing-imports
 python -m compileall -q scripts tile_server webmap/backend init.py tests
 node --check webmap/frontend/app.js
+```
+
+### Live Calibration & Screenshot Verification (`scripts/verify_live_gee_and_screenshots.py`)
+
+```bash
+# Offline smoke check (no EE_PROJECT required)
+python scripts/verify_live_gee_and_screenshots.py --mode offline-check
+
+# Live GEE calibration & screenshot capture (requires EE_PROJECT)
+python scripts/verify_live_gee_and_screenshots.py --mode live
 ```
 
 ### Dry-Run Database Migration Check (`scripts/db_migrate.py`)
@@ -82,25 +92,38 @@ curl "http://localhost:8000/api/districts?state=Maharashtra"
 
 ### Forest Metrics (Cached / Async POST + Sync GET)
 
+`POST /api/metrics` defaults to `use_hansen=False` to serve the `76` cached `dynamic_world` rows instantaneously (pass `"use_hansen": true` to query/compute Hansen GFC). `GET /api/metrics` defaults to `use_hansen=True`.
+
 ```bash
 # Named region (checks SQLite cache first, else starts async job)
 curl -X POST http://localhost:8000/api/metrics \
   -H "Content-Type: application/json" \
   -d '{"year_start":2015,"year_end":2024,"region_type":"state","region_name":"Karnataka"}'
 
-# Custom geometry (async job)
+# Custom geometry (async job; pass use_hansen: true for Hansen GFC)
 curl -X POST http://localhost:8000/api/metrics \
   -H "Content-Type: application/json" \
-  -d '{"geometry":{"type":"Polygon","coordinates":[[[77.0,12.0],[78.0,12.0],[78.0,13.0],[77.0,13.0],[77.0,12.0]]]},"year_start":2015,"year_end":2024}'
+  -d '{"geometry":{"type":"Polygon","coordinates":[[[77.0,12.0],[78.0,12.0],[78.0,13.0],[77.0,13.0],[77.0,12.0]]]},"year_start":2015,"year_end":2024,"use_hansen":true}'
 
 # Poll async metrics job
 curl http://localhost:8000/api/metrics/status/{job_id}
 ```
 
-### Eco-Friendly Route (C4)
+### Eco-Friendly Route, Comparison & Pareto Trade-Off (C4, Phases 10–14)
 
 ```bash
+# Single route (optional preset / forest_weight / use_local_routing)
 curl -X POST http://localhost:8000/api/route \
+  -H "Content-Type: application/json" \
+  -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
+
+# 3-preset route comparison (fastest, balanced, greenest) + forest segments + Pareto sweep
+curl -X POST http://localhost:8000/api/route/compare \
+  -H "Content-Type: application/json" \
+  -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
+
+# Forest-weight Pareto trade-off sweep (0..20) + automatic knee weight
+curl -X POST http://localhost:8000/api/route/tradeoff \
   -H "Content-Type: application/json" \
   -d '{"start":[77.5,12.9],"end":[78.0,13.2],"infrastructure_type":"road"}'
 ```
@@ -211,7 +234,8 @@ satelliteDeforestation/
 │   ├── db_migrate.py           # SQLite -> PostGIS migrator
 │   ├── export_tiles.py         # GEE -> GCS COG exporter
 │   ├── precompute_metrics.py   # Full precomputation
-│   └── precompute_demo.py      # Demo precomputation
+│   ├── precompute_demo.py      # Demo precomputation
+│   └── verify_live_gee_and_screenshots.py # Live GEE calibration & screenshot runner
 ├── tile_server/
 │   └── cache.py                # TTL MapIdCache + TileByteCache
 ├── webmap/
@@ -225,14 +249,18 @@ satelliteDeforestation/
 │   └── schema.sql              # PostgreSQL + PostGIS schema
 ├── tests/                      # Offline unit & API tests
 ├── data/
-│   └── forestwatch.db          # Pre-populated SQLite WAL cache (sidecars git-ignored)
+│   └── forestwatch.db          # Tracked pre-populated SQLite WAL cache (WAL/journal sidecars git-ignored)
 └── docs/
     ├── manual-commands.md      # This file
-    ├── decisions.md            # Project decisions (D1–D10)
+    ├── decisions.md            # Project decisions (D1–D13)
+    ├── calibration.md          # Baseline & eco-weight preset calibration (B2, W2)
     ├── boundary_source.md      # M4 boundary source & compliance rules
     ├── local-steps.md          # Local processing log
     ├── accuracy.md             # M2 accuracy methodology
-    ├── limitations-analysis.md # Prototype limitations analysis
+    ├── future_work.md          # Deferred features & research roadmap (R4)
+    ├── references.md           # Academic citations, datasets & policy (R5)
+    ├── next_inputs.md          # External inputs checklist (B2, W2, R3, M2)
+    ├── limitations-analysis.md # Prototype limitations snapshot (2026-12-03)
     └── setup.md                # Setup guide
 ```
 
@@ -257,5 +285,7 @@ satelliteDeforestation/
 | `GOOGLE_APPLICATION_CREDENTIALS` | — | Path to GCP service account JSON key |
 | `FORESTWATCH_DB_PATH` | `data/forestwatch.db` | Override SQLite cache path |
 | `FORESTWATCH_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Allowed CORS origins |
+| `FORESTWATCH_HOST` | `127.0.0.1` | Bind host for `python -m webmap.backend.main` |
+| `FORESTWATCH_PORT` | `8000` | Bind port for `python -m webmap.backend.main` |
 | `DATABASE_URL` | — | PostgreSQL + PostGIS DSN for `scripts/db_migrate.py` |
 | `GCS_BUCKET` | — | Target GCS bucket for `scripts/export_tiles.py` |

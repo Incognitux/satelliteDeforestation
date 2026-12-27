@@ -97,7 +97,7 @@ The **eco-friendly route** is the main feature. Build in this order:
   Done when: one state is highlighted at a time, and clicking elsewhere clears it.
 
 - [x] **S3. Function: forest metrics for any region and year range (GEE).**
-  Owner: Claude | Date: 2026-11-19 | Files: `scripts/metrics.py`, `notebooks/01_state_metrics.ipynb`
+  Owner: Claude | Date: 2026-11-19 | Files: `scripts/metrics.py` (replaced original planned `01_state_metrics` notebook with `scripts/metrics.py` + `tests/`)
   Notes: takes a region geometry and a year range, returns numbers only. Reused for states, cities and drawn areas.
   Done when: it returns correct, sensible numbers for two test regions, and the numbers are cross-checked against an independent source.
 
@@ -111,40 +111,6 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 - [x] **S3d. Trend period dropdown.**
   Owner: Claude | Date: 2026-11-19 | Files: `webmap/frontend/app.js`
-  Done when: changing the dropdown updates the chart. Default stays 10 years.
-
-- [x] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
-  Owner: Antigravity | Date: 2026-12-07 | Depends on: D1 | Files: `docs/decisions.md`
-  Notes: RESOLVE Ecoregions 2017 is in GEE but is an ecoregion layer, not these everyday names. Decision recorded in `docs/decisions.md` (`D13` — deferred to `docs/future_work.md`).
-  Done when: the team decides to build (then split into new tasks) or drops it, and the decision is recorded.
-
----
-
-## Phase 3: States (duplicate section from original — kept for reference)
-
-- [ ] **S1. Load state boundaries and show them on the map.**
-  Owner: ___ | Depends on: D1, L1 | Files: `scripts/`, `webmap/`
-  Done when: state outlines are drawn on the map.
-
-- [ ] **S2. Click a state to highlight it.**
-  Owner: ___ | Depends on: S1 | Files: `webmap/`
-  Done when: one state is highlighted at a time, and clicking elsewhere clears it.
-
-- [ ] **S3. Function: forest metrics for any region and year range (GEE).**
-  Owner: ___ | Depends on: D2, P3 | Files: `scripts/metrics.py`, a test notebook
-  Notes: takes a region geometry and a year range, returns numbers only. Reused for states, cities and drawn areas.
-  Done when: it returns correct, sensible numbers for two test regions, and the numbers are cross-checked against an independent source.
-
-- [ ] **S3b. Left pane shell.**
-  Owner: ___ | Depends on: L1 | Files: `webmap/`
-  Done when: an empty left pane appears and hides on demand.
-
-- [ ] **S3c. Show state metrics in the pane with the 10-year trend chart.**
-  Owner: ___ | Depends on: S2, S3, S3b | Files: `webmap/`, backend endpoint
-  Done when: clicking a state fills the pane with metrics and a 10-year trend.
-
-- [ ] **S3d. Trend period dropdown.**
-  Owner: ___ | Depends on: S3c | Files: `webmap/`
   Done when: changing the dropdown updates the chart. Default stays 10 years.
 
 - [x] **S4. Named regions search (Western Ghats, northern plains, etc.). DECISION**
@@ -206,12 +172,13 @@ The **eco-friendly route** is the main feature. Build in this order:
   Done when: the user can place and move two points anywhere in India, and the coordinates are readable by other code. Points outside India are rejected with a clear message.
 
 - [x] **R2. Cost surface in GEE. DECISION on inputs**
-  Owner: Claude | Date: 2026-11-19 | Files: `webmap/backend/main.py` (create_simple_cost_surface)
-  Notes: MVP cost surface based on Dynamic World 2024 forest cover (forest=10, non-forest=1). Wildlife corridors deferred. Runs fully in GEE.
+  Owner: Claude | Date: 2026-11-19 | Files: `scripts/cost_surface.py`, `scripts/metrics_hansen.py`
+  Notes: Superseded MVP Dynamic World cost surface with multi-factor Hansen GFC v1.13 cost surface (`export_cost_grid_for_routing`, 5-band grid with forest canopy, historical loss, WDPA protected areas, JRC surface water, and SRTM slope). Wildlife corridors/priority ecoregions implemented in R8.
   Done when: the cost surface renders for a test area, and the viability check is recorded.
 
 - [x] **R3. Least-cost path between two points.**
-  Owner: Claude | Date: 2026-11-19 | Files: `webmap/backend/main.py` (generate_route)
+  Owner: Claude | Date: 2026-11-19 | Files: `scripts/route_local.py`, `scripts/route.py`, `webmap/backend/main.py`
+  Notes: Implemented via local 8-connected Dijkstra/A* (`compute_route_local`, `POST /api/route`, `POST /api/route/compare`) with GEE detour fallback (`generate_alternative_routes_gee`) on local grid failure or when `use_local_routing=False`.
   Done when: it returns a path for a short test pair, and the path avoids obviously dense forest in the test area.
 
 - [x] **R4. Show the route on the map and compare it with a straight line.**
@@ -224,10 +191,10 @@ The **eco-friendly route** is the main feature. Build in this order:
   Notes: how rail and road differ (gradient limits, width of clearing) is TBD. Ask before starting.
   Done when: type selector exists and its effect is documented.
 
-- [x] **R6. True least-cost path with async GeoTIFF export (10-20km buffer).**
+- [x] **R6. True least-cost path via bounded GEE grid extraction & local Dijkstra/A*.**
   Owner: Claude | Date: 2026-12-06 | Files: `scripts/route_local.py`, `scripts/metrics_hansen.py`, `scripts/cost_surface.py`, `webmap/backend/main.py`, `webmap/frontend/app.js`, `webmap/frontend/index.html`, `webmap/frontend/style.css`
-  Notes: Implemented async export to GeoTIFF via GEE Export API for wide corridors (10-20km+). Added `/api/route/export` endpoint with polling, `/api/route/from-geotiff` for routing from downloaded GeoTIFF. Frontend has "GeoTIFF Export" mode with buffer/resolution/cost-layer controls.
-  Done when: routes can search 20km corridor, async job polling works, and test route finds >50% forest reduction.
+  Notes: Implemented via single-fetch bounded `sampleRectangle` grid extraction (`<= 262,144` px via adaptive resolution in `_compute_adaptive_corridor` / `create_cost_grid_from_gee`) and local Dijkstra/A* (`compute_route_local`, `compute_preset_routes`, `compute_tradeoff_sweep`), served through `/api/route`, `/api/route/compare`, and `/api/route/tradeoff` with GEE detour fallback (`generate_alternative_routes_gee`).
+  Done when: routes search bounded corridors with adaptive resolution and find lower-forest-impact alternatives vs. the terrain baseline.
 
 - [x] **R7. Protected areas (WDPA) as hard barriers / high cost.**
   Owner: Claude | Date: 2026-12-06 | Files: `scripts/cost_surface.py`, `scripts/route_local.py`, `scripts/metrics_hansen.py`
@@ -279,7 +246,7 @@ The **eco-friendly route** is the main feature. Build in this order:
 
 - [x] **F2. README and setup guide.**
   Owner: Antigravity | Date: 2026-12-07 | Depends on: P2 | Files: `README.md`, `docs/setup.md`
-  Notes: Updated `README.md` and `docs/setup.md` with 3-preset eco-route comparison, Pareto trade-off curve, 4 infrastructure types, `EE_PROJECT` live vs mocked test instructions (55 tests: 54 offline passed, 1 live GEE smoke test skipped), and links to `docs/calibration.md`, `docs/future_work.md`, and `docs/references.md`.
+  Notes: Updated `README.md` and `docs/setup.md` with 3-preset eco-route comparison, Pareto trade-off curve, 4 infrastructure types, `EE_PROJECT` live vs mocked test instructions (68 tests: 67 offline passed, 1 live GEE smoke test skipped), and links to `docs/calibration.md`, `docs/future_work.md`, and `docs/references.md`.
   Done when: a new teammate can run the app from the README alone.
 
 ---
@@ -509,7 +476,7 @@ The **eco-friendly route** is the main feature. Build in this order:
 1. ~~What counts as a "city": districts, municipal areas, or another dataset?~~ → **Decided: GAUL level 2 (districts) used as proxy. No separate city dataset.**
 2. ~~Which India boundary source should the public map use?~~ → **Decided: FAO GAUL 2015 (level 1 states, level 2 districts).**
 3. ~~Which 10-year metric: forest area, percentage cover, or annual loss?~~ → **Decided: Annual loss (ha) primary, plus % cover and net change. Dynamic World dataset.**
-4. Which wildlife corridor data is available for the route cost surface? (Phase 7, task R2)
-5. How do rail and road routes differ in your assumptions? (Phase 7, task R5)
-6. Approved boundary source for compliance checking? (Phase 8, task M4)
-7. Ecological risk scoring formula? (Phase 8, task M5)
+4. ~~Which wildlife corridor data is available for the route cost surface? (Phase 7, task R2)~~ → **Implemented in R7 / R8:** `WCMC/WDPA/current/polygons` (protected areas & strict categories Ia/Ib/II), `RESOLVE/ECOREGIONS/2017` (17 priority Indian ecoregions), and large forest patches (`>1000 ha`) as corridor proxies.
+5. ~~How do rail and road routes differ in your assumptions? (Phase 7, task R5)~~ → **Implemented in R5 (`INFRASTRUCTURE_CONFIGS` in `scripts/route_local.py`):** `road` (`30°`, `60 m`), `rail`/`railway` (`2°`, `30 m`), `pipeline` (`25°`, `20 m`), `transmission` (`35°`, `40 m`) with distinct slope/river/protected weights.
+6. ~~Approved boundary source for compliance checking? (Phase 8, task M4)~~ → **Decided in M4 / D12 (`docs/boundary_source.md`):** operator-supplied `approved_boundary` GeoJSON when available, otherwise explicit symmetric geodesic `buffer_fallback` (`1000 m` default; `500`/`1000`/`2000 m`).
+7. ~~Ecological risk scoring formula? (Phase 8, task M5)~~ → **Decided in M5 / D12 (`scripts/impact.py`):** composite `0–100` score = Forest Loss (`0–35`) + Fragmentation (`0–25`) + Protected Areas (`0–30`) + Ecoregion Diversity (`0–10`).

@@ -306,6 +306,7 @@ def build_browser_launch_args(
         "--disable-background-networking",
         "--remote-allow-origins=*",
         "--proxy-bypass-list=127.0.0.1,localhost",
+        "--remote-debugging-address=127.0.0.1",
         f"--remote-debugging-port={cdp_port}",
         f"--user-data-dir={user_data_dir}",
         f"--window-size={width},{height}",

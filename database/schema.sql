@@ -99,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_routing_jobs_status_created
 CREATE TABLE IF NOT EXISTS routes (
     id SERIAL PRIMARY KEY,
     job_id UUID REFERENCES routing_jobs(id) ON DELETE SET NULL,
-    infrastructure_type TEXT NOT NULL CHECK (infrastructure_type IN ('road', 'railway', 'rail')),
+    infrastructure_type TEXT NOT NULL CHECK (infrastructure_type IN ('road', 'railway', 'rail', 'pipeline', 'transmission')),
     method TEXT NOT NULL,
     boundary_source TEXT NOT NULL DEFAULT 'buffer_fallback',
     start_point GEOMETRY(Point, 4326) NOT NULL,

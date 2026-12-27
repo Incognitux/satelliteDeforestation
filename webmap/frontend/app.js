@@ -126,6 +126,11 @@ function createMetricNode(label, valueText) {
   return wrap;
 }
 
+function isLinearClearing(props) {
+  if (!props) return false;
+  return props.isLinear === 1 || props.isLinear === true || props.clearingType === 'linear_road_like';
+}
+
 function formatCrossedItems(value) {
   if (value === null || value === undefined || value === '') return '0 (None detected)';
   if (Array.isArray(value)) {
@@ -358,6 +363,7 @@ function onEachStateFeature(feature, layer) {
       layer.unbindTooltip();
     },
     click: function(e) {
+      if (state.ui.routeMode) return;
       onStateClick(feature, layer, e);
     }
   });
@@ -482,6 +488,7 @@ function onEachDistrictFeature(feature, layer) {
       layer.unbindTooltip();
     },
     click: function(e) {
+      if (state.ui.routeMode) return;
       onDistrictClick(feature, layer, e);
     }
   });
@@ -565,14 +572,16 @@ async function showLeftPane(type, feature) {
       ? (feature.properties.ADM1_NAME || state.ui.selectedState?.feature?.properties?.ADM1_NAME || null)
       : null;
 
+    const requestedYearStart = 2015;
+    const requestedYearEnd = 2024;
     const response = await fetch(`${CONFIG.apiBase}/metrics`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
         // Omit geometry: backend resolves from DB cache for named regions (avoids 500KB payload limit)
-        year_start: 2015,
-        year_end: 2024,
+        year_start: requestedYearStart,
+        year_end: requestedYearEnd,
         region_type: regionType,
         region_name: name,
         state_name: stateName
@@ -584,10 +593,10 @@ async function showLeftPane(type, feature) {
     if (controller.signal.aborted || requestId !== state.metricsRequestId) return;
 
     if (jobData.fromCache) {
-      renderMetrics(content, jobData, name);
+      renderMetrics(content, jobData, name, requestedYearStart, requestedYearEnd);
     } else {
       state.metricsJob = jobData.job_id;
-      await pollMetricsJob(jobData.job_id, content, name, controller.signal, requestId);
+      await pollMetricsJob(jobData.job_id, content, name, controller.signal, requestId, requestedYearStart, requestedYearEnd);
     }
   } catch (error) {
     if (error.name === 'AbortError' || requestId !== state.metricsRequestId) return;
@@ -600,7 +609,7 @@ async function showLeftPane(type, feature) {
   }
 }
 
-async function pollMetricsJob(jobId, content, regionName, signal, requestId) {
+async function pollMetricsJob(jobId, content, regionName, signal, requestId, requestedYearStart = 2015, requestedYearEnd = 2024) {
   const maxAttempts = 180;
   let attempts = 0;
 
@@ -617,7 +626,7 @@ async function pollMetricsJob(jobId, content, regionName, signal, requestId) {
       if (signal?.aborted || requestId !== state.metricsRequestId) return;
 
       if (job.status === 'completed') {
-        renderMetrics(content, job.result, regionName);
+        renderMetrics(content, job.result, regionName, requestedYearStart, requestedYearEnd);
         return;
       } else if (job.status === 'failed') {
         content.innerHTML = `<div class="placeholder" style="color: #c62828;">Failed: ${escapeHtml(job.error || 'Unknown error')}</div>`;
@@ -640,13 +649,15 @@ async function pollMetricsJob(jobId, content, regionName, signal, requestId) {
   content.innerHTML = '<div class="placeholder" style="color: #c62828;">Request timed out. Please try again.</div>';
 }
 
-function renderMetrics(container, metrics) {
+function renderMetrics(container, metrics, _regionName, requestedYearStart, requestedYearEnd) {
   const {
     forestAreaHa,
     forestCoverPct,
     annualLossHa,
     trendData
   } = metrics;
+  const yearStart = metrics?.year_start ?? metrics?.yearStart ?? requestedYearStart ?? 2015;
+  const yearEnd = metrics?.year_end ?? metrics?.yearEnd ?? requestedYearEnd ?? 2024;
 
   state.data.currentTrendData = trendData;
 
@@ -665,7 +676,7 @@ function renderMetrics(container, metrics) {
         <div class="metric-value">${formatNumber(annualLossHa)}<span class="metric-unit">ha/yr</span></div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Net Change (2015-2024)</div>
+        <div class="metric-label">Net Change (${escapeHtml(yearStart)}–${escapeHtml(yearEnd)})</div>
         <div class="metric-value" style="color: ${(metrics.netChangeHa || 0) < 0 ? '#c62828' : '#2d6a4f'}">
           ${formatNumber(metrics.netChangeHa)}<span class="metric-unit">ha</span>
         </div>
@@ -703,7 +714,7 @@ function renderMetrics(container, metrics) {
       try {
         const isDistrict = !!state.ui.selectedDistrict;
         const name = isDistrict
-          ? state.ui.selectedDistrict?.feature?.properties?.ADM2_NAME
+          ? (state.ui.selectedDistrict?.feature?.properties?.ADM2_NAME || state.ui.selectedDistrict?.feature?.properties?.NAME_2)
           : state.ui.selectedState?.feature?.properties?.ADM1_NAME;
         const regionType = isDistrict ? 'district' : 'state';
         const stateName = isDistrict ? state.ui.selectedState?.feature?.properties?.ADM1_NAME : null;
@@ -1467,9 +1478,7 @@ async function generateRoute(e) {
           start: [startLng, startLat],
           end: [endLng, endLat],
           infrastructure_type: infraSelect.value,
-          use_local_routing: false,
-          buffer_km: bufferKm,
-          routing_scale: routingScale
+          use_local_routing: false
         })
       });
 
@@ -1783,9 +1792,12 @@ function showRouteComparison(data) {
     '(forestHa + 2*protectedHa + 5*waterCrossings + slopePenalty) / distanceKm';
 
   const bannerText = buildSavingsBannerText(data);
-  const methodLabel = data.method === 'gee_detour_fallback'
-    ? 'Method: GEE detour fallback'
-    : `Method: Local A* comparison (auto knee weight: ${formatNumber(data.kneeWeight, 1)})`;
+  const methodStr = String(data.method || '');
+  const methodLabel = methodStr === 'gee_detour_hansen'
+    ? 'Method: GEE detour (Hansen)'
+    : methodStr.startsWith('gee_detour')
+      ? 'Method: GEE detour fallback'
+      : `Method: Local A* comparison (auto knee weight: ${formatNumber(data.kneeWeight, 1)})`;
 
   const headerColsHtml = routes.map(({ key, cfg, data: r }) => {
     const isShortest = Number.isFinite(Number(r.distanceKm)) && Math.abs(Number(r.distanceKm) - minDistance) < 1e-6;
@@ -2707,7 +2719,7 @@ function renderChangeResults(container, data, yearBefore, yearAfter) {
     topPatches.forEach((feat, idx) => {
       const props = feat?.properties || {};
       const areaHa = props.areaHa ?? props.area_ha;
-      const isLinear = Boolean(props.isLinear || props.type === 'linear' || props.clearingType === 'linear_road_like');
+      const isLinear = isLinearClearing(props);
       const item = createEl('li', 'clearing-patch-item');
 
       const labelWrap = createEl('span', 'clearing-patch-label');
@@ -2758,7 +2770,7 @@ function renderClearingsLayer(clearingsGeoJson, yearBefore = 2019, yearAfter = 2
 
   const clearingsLayer = L.geoJSON(clearingsGeoJson, {
     style: (feature) => {
-      const isLinear = Boolean(feature?.properties?.isLinear || feature?.properties?.type === 'linear');
+      const isLinear = isLinearClearing(feature?.properties);
       return {
         color: isLinear ? '#b91c1c' : '#d97706',
         fillColor: isLinear ? '#ef4444' : '#f59e0b',
@@ -3045,7 +3057,7 @@ function showLayerInfo(type, feature) {
     `;
   } else if (type === 'clearing') {
     const areaHa = props.areaHa ?? props.area_ha;
-    const kind = props.isLinear || props.type === 'linear' ? 'Linear / Road Clearing' : 'Clearing Patch';
+    const kind = isLinearClearing(props) ? 'Linear / Road Clearing' : 'Clearing Patch';
     const yrRange = `${escapeHtml(props.yearBefore ?? 2019)}–${escapeHtml(props.yearAfter ?? 2024)}`;
     html = `
       <div class="layer-detail">

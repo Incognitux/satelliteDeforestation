@@ -8,9 +8,9 @@
 
 ## Context
 
-ForestWatch is an Earth Engine–first prototype combining **Hansen Global Forest Change (`UMD/hansen/global_forest_change_2025_v1_13`, 30 m)**, **Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`, 10 m)**, **SRTM (`USGS/SRTMGL1_003`, 30 m)**, **WDPA (`WCMC/WDPA/current/polygons`)**, **JRC Global Surface Water (`JRC/GSW1_4/GlobalSurfaceWater`, 30 m)**, and **RESOLVE Ecoregions (`RESOLVE/ECOREGIONS/2017`)** to screen forest cover, change, boundary compliance, and eco-friendly linear infrastructure routes (`road` and `rail`).
+ForestWatch is an Earth Engine–first prototype combining **Hansen Global Forest Change (`UMD/hansen/global_forest_change_2025_v1_13`, 30 m)**, **Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`, 10 m)**, **SRTM (`USGS/SRTMGL1_003`, 30 m)**, **WDPA (`WCMC/WDPA/current/polygons`)**, **JRC Global Surface Water (`JRC/GSW1_4/GlobalSurfaceWater`, 30 m)**, and **RESOLVE Ecoregions (`RESOLVE/ECOREGIONS/2017`)** to screen forest cover, change, boundary compliance, and eco-friendly linear infrastructure routes (`road`, `rail`/`railway`, `pipeline`, and `transmission`).
 
-Because server-side GEE `ee.Image.cumulativeCost` cannot express engineering constraints or generate corridor-penalized alternatives beyond ~100 km, short-corridor routing (`< 100 km`) currently pulls a bounded `float32` grid (`<= 262,144` pixels via `sampleRectangle` at `100 m` adaptive resolution) to run local 8-connected Dijkstra/A* (`scripts/route_local.py`, documented in [`local-steps.md`](local-steps.md)), while longer routes (`>= 100 km`) fall back to GEE detour routing.
+Because server-side GEE `ee.Image.cumulativeCost` cannot express engineering constraints or generate corridor-penalized alternatives beyond ~100 km, local routing (`use_local_routing=True` in `webmap/backend/main.py`) pulls a bounded `float32` grid (`<= 262,144` pixels via `sampleRectangle` at adaptive `100–500 m` resolution, capped at `2000 m`) to run local 8-connected Dijkstra/A* (`scripts/route_local.py`, documented in [`local-steps.md`](local-steps.md)). When `use_local_routing=False` or local grid routing errors/falls back, `main.py` falls back to GEE detour routing (`generate_alternative_routes_gee`; `compute_route_gee_hansen` also exists in `scripts/route_local.py:1639` as a standalone GEE helper).
 
 The sections below document known modeling limitations and the research/engineering directions required to move from a screening prototype to field-grade infrastructure planning.
 
@@ -46,13 +46,13 @@ The sections below document known modeling limitations and the research/engineer
 ## 3. Engineering Gradient & Curvature Limits
 
 ### Current Baseline
-- `webmap/backend/main.py` sets `max_gradient_deg = 30.0` and `corridor_width_m = 60.0` for `road`, and `max_gradient_deg = 2.0` and `corridor_width_m = 30.0` for `rail`.
+- `INFRASTRUCTURE_CONFIGS` in `scripts/route_local.py` sets `max_gradient_deg = 30.0` / `corridor_width_m = 60.0` for `road`, `2.0°` / `30.0 m` for `rail` (`railway`), `25.0°` / `20.0 m` for `pipeline`, and `35.0°` / `40.0 m` for `transmission`.
 - `RoutingConfig` in `scripts/route_local.py` defines `min_curve_radius_m = 100.0` and `enforce_curve_radius = False` ("Reserved for future curvature checks").
 - **Limitations:**
   - `dijkstra_shortest_path` filters by pixel-level terrain slope (`ee.Terrain.slope()`) at `100–500 m` adaptive resolution rather than true longitudinal grade along the path azimuth.
   - Horizontal curve radius is not enforced during pathfinding (`enforce_curve_radius = False`), and `100 m` pixel spacing cannot accurately resolve rail curve transitions (typically `300–600 m+` minimum radius).
   - Vertical profile optimization (cut-and-fill balance) and switchback/spiral climbs for steep ghats or Himalayan terrain are not modeled.
-  - GEE `sampleRectangle` enforces a `262,144`-pixel cap, forcing coarse downsampling or GEE detour fallback for corridors `>= 100 km`.
+  - GEE `sampleRectangle` enforces a `262,144`-pixel cap, forcing adaptive downsampling (`100–500 m` in `_compute_adaptive_corridor`, capped at `2000 m` in `create_cost_grid_from_gee`) or GEE detour fallback (`generate_alternative_routes_gee`) if local grid extraction fails.
 
 ### Planned Enhancements
 1. **Directional Grade & Cut/Fill Profiles:** Compute elevation change along candidate edges (`delta_z / edge_length`) from SRTM (`USGS/SRTMGL1_003`) and incorporate cut-and-fill earthwork volume estimates into edge weights.
@@ -85,8 +85,8 @@ Several scoped features in [`TASKS.md`](../TASKS.md) and [`decisions.md`](decisi
 |---|---|---|
 | **Existing Road/Rail Corridor Reuse** (Phase 15, `E1–E8`) | Deferred (feasibility-gated) | Query OpenStreetMap (`highway=motorway\|trunk\|primary\|secondary`, `railway=rail` via Overpass API or Geofabrik extracts), rasterise onto the routing grid with discounted traversal cost (`0.2–0.5x`), benchmark Dijkstra latency, and report `% of route on existing corridors` to favor brownfield widening over greenfield clearing. |
 | **Custom Draw Select** (Phase 6, `A1–A3`) | Paused | Free-form polygon drawing, editing, and boundary compliance comparison on the map UI. Paused per `AGENTS.md` to keep study areas bounded to route corridors and FAO GAUL states/districts. |
-| **Named Ecological Regions Search** (Phase 3, `S4`) | Decision pending | Searching everyday physiographic names (e.g., Western Ghats, northern plains). Deferred because `RESOLVE/ECOREGIONS/2017` encodes biodiversity ecoregions rather than commonly defined geographic regions. |
-| **Pareto Trade-Off Sweep & Knee-Point Selection** (Phases 10–14) | Roadmap | Sweeping `forest_weight` across terrain-only (`Fastest`), knee-point (`Balanced`), and `Greenest` presets, plotting distance (`km`) vs. forest crossed (`ha`), and highlighting forest-crossing segments. |
+| **Named Ecological Regions Search** (Phase 3, `S4`) | Deferred (`D13`) | Searching everyday physiographic names (e.g., Western Ghats, northern plains). Deferred in [`decisions.md`](decisions.md) (`D13`) because `RESOLVE/ECOREGIONS/2017` encodes biodiversity ecoregions rather than commonly defined geographic regions. |
+| **Pareto Trade-Off Sweep & Knee-Point Selection** (Phases 10–14) | Implemented (offline verified; live tuning pending) | `compute_preset_routes`, `compute_tradeoff_sweep`, and `find_knee_weight` are implemented across `/api/route/compare` and `/api/route/tradeoff` with forest-crossing segment overlays and a Pareto Canvas chart (`B2`/`W2`/`R3` live GEE calibration and screenshots pending `EE_PROJECT`). |
 | **Field-Validated Accuracy Assessment & Deep Learning** (Phase 8 `M2`, `D4`) | Blocked on ground truth / deferred | Validating the `>= 80%` classification accuracy target (`scripts/accuracy_assessment.py`, `POST /api/accuracy`, [`accuracy.md`](accuracy.md)) using real GPS field reference samples, and upgrading Sentinel-2 NDVI thresholding to Random Forest or Attention U-Net (`decisions.md` D4). |
 | **Official Project & National Boundary Sources** (`M4`, `D1`/`D10`) | Pending sign-off | Replacing symmetric `buffer_fallback` corridors (`500 m` / `1000 m` / `2000 m`) with authoritative `approved_boundary` clearance polygons ([`boundary_source.md`](boundary_source.md)) and confirming an official India boundary source for disputed regions. |
 

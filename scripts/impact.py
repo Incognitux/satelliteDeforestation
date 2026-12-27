@@ -23,7 +23,7 @@ Domain Rules:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 import ee
 
@@ -38,26 +38,27 @@ DEFAULT_CRS = "EPSG:4326"
 DEFAULT_SCALE_M = 30
 HANSEN_MIN_YEAR = 2000
 HANSEN_MAX_YEAR = 2024
+GAIN_APPLICATION_START_YEAR = 2012  # Hansen cumulative gain is not annual; apply only from 2012+
 MAX_CORRIDOR_WIDTH_M = 50000.0
 
 
 def _coerce_ee_geometry(geometry: Any) -> ee.Geometry:
     """Convert GeoJSON dict, ee.Feature, ee.FeatureCollection, or ee.Geometry to ee.Geometry."""
     if isinstance(geometry, ee.Geometry):
-        return geometry
+        return cast(ee.Geometry, geometry)
     if isinstance(geometry, ee.Feature):
-        return geometry.geometry()
+        return cast(ee.Geometry, geometry.geometry())
     if isinstance(geometry, ee.FeatureCollection):
-        return geometry.geometry()
+        return cast(ee.Geometry, geometry.geometry())
     if isinstance(geometry, dict):
         geom_type = geometry.get("type")
         if geom_type == "Feature":
             if not geometry.get("geometry"):
                 raise ValueError("GeoJSON Feature must contain a non-null 'geometry'")
-            return ee.Geometry(geometry["geometry"])
+            return cast(ee.Geometry, ee.Geometry(geometry["geometry"]))
         if geom_type == "FeatureCollection":
-            return ee.FeatureCollection(geometry).geometry()
-        return ee.Geometry(geometry)
+            return cast(ee.Geometry, ee.FeatureCollection(geometry).geometry())
+        return cast(ee.Geometry, ee.Geometry(geometry))
     raise TypeError(
         "aoi_geometry must be an ee.Geometry, ee.Feature, ee.FeatureCollection, or GeoJSON dict"
     )
@@ -65,8 +66,10 @@ def _coerce_ee_geometry(geometry: Any) -> ee.Geometry:
 
 def _validate_india_bounds(ee_geom: ee.Geometry) -> None:
     """Ensure geometry bounding box falls within India scope [68, 6, 98, 38]."""
-    bounds = ee_geom.bounds().getInfo()
-    coords = bounds["coordinates"][0]
+    bounds = ee_geom.bounds().getInfo() or {}
+    coords = bounds.get("coordinates", [[]])[0]
+    if not coords:
+        raise ValueError(f"Unable to validate geometry bounds within India scope {INDIA_BOUNDS}")
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
     if (
@@ -113,14 +116,18 @@ def _build_forest_mask(
     tree_cover_threshold: int,
     region: ee.Geometry,
 ) -> ee.Image:
-    """Build binary Hansen GFC forest mask for a given year (2000-2024)."""
+    """Build binary Hansen GFC forest mask for a given year (2000-2024).
+
+    Applies cumulative `gain` when `year >= GAIN_APPLICATION_START_YEAR` (2012),
+    matching `scripts/metrics_hansen.py:get_forest_mask_year`.
+    """
     forest_2000 = (
         hansen.select("treecover2000")
         .gte(tree_cover_threshold)
         .And(hansen.select("datamask").eq(1))
     )
     if year == 2000:
-        return forest_2000.rename("forest").clip(region)
+        return cast(ee.Image, forest_2000.rename("forest").clip(region))
 
     lossyear = hansen.select("lossyear")
     loss_up_to = (
@@ -129,7 +136,10 @@ def _build_forest_mask(
         .And(lossyear.gt(0))
         .And(lossyear.lte(year - 2000))
     )
-    return forest_2000.And(loss_up_to.Not()).rename("forest").clip(region)
+    forest = forest_2000.And(loss_up_to.Not())
+    if year >= GAIN_APPLICATION_START_YEAR:
+        forest = forest.Or(hansen.select("gain"))
+    return cast(ee.Image, forest.rename("forest").clip(region))
 
 
 def _gee_patch_stats(
@@ -146,7 +156,7 @@ def _gee_patch_stats(
             reducer=ee.Reducer.sum(),
             geometry=region,
             scale=scale,
-            maxPixels=1e9,
+            maxPixels=1_000_000_000,
             bestEffort=True,
         )
     )
@@ -161,7 +171,7 @@ def _gee_patch_stats(
         reducer=ee.Reducer.countDistinctNonNull(),
         geometry=region,
         scale=scale,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True,
     )
     labeled_area_stats = (
@@ -171,7 +181,7 @@ def _gee_patch_stats(
             reducer=ee.Reducer.sum(),
             geometry=region,
             scale=scale,
-            maxPixels=1e9,
+            maxPixels=1_000_000_000,
             bestEffort=True,
         )
     )
@@ -346,7 +356,7 @@ def assess_ecological_impact(
             reducer=ee.Reducer.sum(),
             geometry=analysis_geom,
             scale=scale,
-            maxPixels=1e9,
+            maxPixels=1_000_000_000,
             bestEffort=True,
         )
     )
@@ -368,7 +378,7 @@ def assess_ecological_impact(
             reducer=ee.Reducer.sum(),
             geometry=crossing_geom,
             scale=scale,
-            maxPixels=1e9,
+            maxPixels=1_000_000_000,
             bestEffort=True,
         )
     )
@@ -394,7 +404,7 @@ def assess_ecological_impact(
             "protectedNames": pa_names_ee,
             "ecoregionNames": eco_names_ee,
         }
-    ).getInfo()
+    ).getInfo() or {}
 
     forest_lost_ha = float(payload.get("forestAreaLostHa") or 0.0)
     forest_before_ha, patches_before, mean_before_ha = _resolve_patch_metrics(

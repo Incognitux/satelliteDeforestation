@@ -1,3 +1,7 @@
+> **Historical snapshot (2026-12-03):** This analysis predates Phases 7–14 and the caching/security hardening updates.
+> - **Now resolved in the current codebase:** Hansen GFC v1.13 (`scripts/metrics_hansen.py`, `30%` canopy threshold, `0.5 ha` MMU, `2`-year persistence metadata), local Dijkstra/A* routing with engineering constraints (`scripts/route_local.py`), server-side PNG tile proxy & TTL cache (`tile_server/cache.py`), SQLite WAL caching & PostgreSQL/PostGIS schema (`scripts/database.py`, `database/schema.sql`, `scripts/db_migrate.py`), C1–C3 change/compliance/impact endpoints, and F1 layer toggles (`#layer-tool`).
+> - **Still open:** `M2` field-validated accuracy assessment (requires real GPS ground-truth samples), offline OSM road/rail corridor extract (Phase 15 `D11` deferred), live GEE baseline/preset calibration (`B2`/`W2` and `R3` screenshots), and official project/national boundary sign-off (`M4`/`D10`).
+
 # ForestWatch — Limitations & Real-World Viability Analysis
 
 **Date**: 2026-12-03  

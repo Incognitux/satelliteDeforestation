@@ -81,7 +81,7 @@ Start the FastAPI web server (serves the frontend at `http://localhost:8000`). L
 python -m webmap.backend.main
 ```
 
-Run the test suite (**55 tests total**: 54 offline unit, calibration, and API wiring tests pass with mocked Earth Engine without `EE_PROJECT`; 1 optional live GEE smoke test `test_live_gee_kochi_tuticorin_calibration_smoke` skips cleanly when `EE_PROJECT` is unset):
+Run the test suite (**68 tests total**: 67 offline unit, security, calibration, harness, and API wiring tests pass with mocked Earth Engine without `EE_PROJECT`; 1 optional live GEE smoke test `test_live_gee_kochi_tuticorin_calibration_smoke` skips cleanly when `EE_PROJECT` is unset):
 
 ```bash
 python -m unittest discover -s tests -v
@@ -94,7 +94,7 @@ python -m unittest discover -s tests -v
 ruff check .
 
 # Type-check infrastructure & GEE pipeline imports
-mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py tile_server --ignore-missing-imports
+mypy scripts/database.py scripts/db_migrate.py scripts/export_tiles.py scripts/verify_live_gee_and_screenshots.py scripts/route.py scripts/route_local.py tile_server --ignore-missing-imports
 
 # Bytecode & frontend JS syntax checks
 python -m compileall -q scripts tile_server webmap/backend init.py tests
@@ -119,7 +119,7 @@ tile_server/  # Thread-safe TTL MapIdCache & TileByteCache for proxied PNG tiles
 webmap/       # Interactive map report (FastAPI backend + Vanilla JS/Leaflet frontend)
 database/     # PostgreSQL + PostGIS schema (schema.sql)
 tests/        # Offline unit & API tests
-data/         # Small inputs + git-ignored SQLite cache (forestwatch.db)
+data/         # Small inputs + tracked SQLite cache (forestwatch.db; WAL/journal sidecars git-ignored)
 docs/         # Decisions, setup, boundary rules, local steps, CLI reference
 notebooks/    # Exploration and analysis (keep outputs cleared)
 ```

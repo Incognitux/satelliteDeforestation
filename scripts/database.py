@@ -16,8 +16,8 @@ from typing import Any, Dict, Iterator, List, Optional, cast
 DB_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 DB_PATH = os.environ.get("FORESTWATCH_DB_PATH") or os.path.join(DB_DIR, "forestwatch.db")
 
-# Ensure data directory exists
-os.makedirs(DB_DIR, exist_ok=True)
+# Ensure database directory exists (supports custom FORESTWATCH_DB_PATH)
+os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
 
 # Thread-safe in-memory caches for fast boundary reads (<5ms)
 _cache_lock = threading.RLock()

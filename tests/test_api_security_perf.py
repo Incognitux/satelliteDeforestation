@@ -74,6 +74,8 @@ def asgi_request(
         req_headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
 
     if headers:
+        explicit_keys = {k.lower().encode("latin-1") for k in headers}
+        req_headers = [pair for pair in req_headers if pair[0] not in explicit_keys]
         for k, v in headers.items():
             req_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
 
@@ -124,6 +126,8 @@ def asgi_streamed_request(
     """Invoke `backend_main.app` with streamed body chunks and no Content-Length header."""
     req_headers: List[Tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
     if headers:
+        explicit_keys = {k.lower().encode("latin-1") for k in headers}
+        req_headers = [pair for pair in req_headers if pair[0] not in explicit_keys]
         for k, v in headers.items():
             req_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
 
@@ -342,6 +346,37 @@ class TestApiSecurityPerf(unittest.TestCase):
             json_body={"region_type": "state", "region_name": "Bihar"},
         )
         self.assertEqual(res_cl_413.status_code, 413)
+
+        # 1b. Conflicting duplicate Content-Length headers -> HTTP 400
+        dup_scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/change",
+            "raw_path": b"/api/change",
+            "query_string": b"",
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", b"2"),
+                (b"content-length", b"100"),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("127.0.0.1", 8000),
+        }
+        dup_status = 500
+
+        async def _dup_receive() -> Dict[str, Any]:
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        async def _dup_send(message: Dict[str, Any]) -> None:
+            nonlocal dup_status
+            if message["type"] == "http.response.start":
+                dup_status = int(message["status"])
+
+        asyncio.run(backend_main.app(dup_scope, _dup_receive, _dup_send))
+        self.assertEqual(dup_status, 400)
 
         # 2. Streamed chunks without Content-Length exceeding 1 MiB -> HTTP 413
         big_chunk = b"x" * (600 * 1024)

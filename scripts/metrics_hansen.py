@@ -598,8 +598,12 @@ def export_cost_grid_for_routing(
                    .reproject(crs='EPSG:4326', scale=effective_scale)
                    .rename('forest_cost'))
 
-    # 2. Protected areas cost (WDPA)
-    wdpa = ee.FeatureCollection(WDPA_COLLECTION).filterBounds(corridor)
+    # 2. Protected areas cost (WDPA filtered to India)
+    wdpa = (
+        ee.FeatureCollection(WDPA_COLLECTION)
+        .filter(ee.Filter.eq('PARENT_ISO', 'IND'))
+        .filterBounds(corridor)
+    )
     protected_mask = (wdpa.reduceToImage(properties=['WDPAID'], reducer=ee.Reducer.first())
                       .gt(0)
                       .unmask(0)

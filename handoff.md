@@ -114,18 +114,18 @@ python -m venv .venv
 
 | Setting | Value | Location |
 |---------|-------|----------|
-| GEE Project (`EE_PROJECT`) | Required env var (no fallback) | `webmap/backend/main.py:121-130` |
-| India Bounds | `[68.0, 6.0, 98.0, 38.0]` | `webmap/backend/main.py:82` |
-| Tree Cover Threshold | `30%` (`DEFAULT_TREE_COVER_THRESHOLD = 30`) | `scripts/metrics_hansen.py:34`, `webmap/backend/main.py:86` |
+| GEE Project (`EE_PROJECT`) | Required env var (no fallback) | `webmap/backend/main.py:148-174` |
+| India Bounds | `[68.0, 6.0, 98.0, 38.0]` | `webmap/backend/main.py:99` |
+| Tree Cover Threshold | `30%` (`DEFAULT_TREE_COVER_THRESHOLD = 30`) | `scripts/metrics_hansen.py:34`, `webmap/backend/main.py:103` |
 | Min Mapping Unit | `0.5 ha` | `scripts/metrics_hansen.py:35` |
 | Persistence Years | `2` | `scripts/metrics_hansen.py:36` |
-| Forest Corridor Width | `2000 m` | `webmap/backend/main.py:88` |
+| Forest Corridor Width | `2000 m` | `webmap/backend/main.py:105` |
 | Local Routing Scale | `100 m` (auto-scales under 220k px) | `webmap/backend/main.py`, `scripts/metrics_hansen.py` |
 | Infrastructure Constraints (`INFRASTRUCTURE_CONFIGS`) | `road` (`30°`, `60 m`), `rail`/`railway` (`2°`, `30 m`), `pipeline` (`25°`, `20 m`), `transmission` (`35°`, `40 m`) | `scripts/route_local.py:47-74` |
 | Route Presets (`ROUTE_PRESETS`) | `fastest` (`forest_weight=0.0`), `balanced` (`2.5` default / Pareto knee), `greenest` (`10.0`) | `scripts/route_local.py:76-92` |
-| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600`, `MAX_PENDING_METRICS_JOBS = 32` | `webmap/backend/main.py` |
+| Bounded Job Store | `MAX_JOBS = 500`, `JOB_TTL_SECONDS = 3600`, `MAX_PENDING_METRICS_JOBS = 32` | `webmap/backend/main.py:110-112` |
 | Max Request / GeoJSON Payload | `1 MiB` (`1_048_576` B) HTTP body cap; `500 KB` GeoJSON limit; nesting depth `<= 8` | `webmap/backend/main.py` |
-| Bind Host (`FORESTWATCH_HOST`) | Defaults to `127.0.0.1` (loopback) | `webmap/backend/main.py` |
+| Bind Host / Port (`FORESTWATCH_HOST` / `FORESTWATCH_PORT`) | Defaults to `127.0.0.1:8000` (loopback) | `webmap/backend/main.py:2552-2553` |
 
 ---
 
@@ -137,8 +137,8 @@ python -m venv .venv
 | `GET` | `/api/cache/stats` | SQLite metrics cache + `TileServerCache` statistics |
 | `GET` | `/api/states` | State boundaries (GeoJSON, pre-compressed gzip support) |
 | `GET` | `/api/districts?state=X` | District boundaries for state (GeoJSON, gzip support) |
-| `POST` | `/api/metrics` | Cached metrics lookup or async Hansen/DW metrics job |
-| `GET` | `/api/metrics` | Synchronous metrics query for small geometries |
+| `POST` | `/api/metrics` | Cached metrics lookup or async job (`use_hansen=False` by default to serve the 76 cached `dynamic_world` rows instantaneously; pass `use_hansen=True` for Hansen GFC) |
+| `GET` | `/api/metrics` | Synchronous metrics query for small geometries (defaults to `use_hansen=True`) |
 | `GET` | `/api/metrics/status/{job_id}` | Poll async metrics job status |
 | `POST` | `/api/route` | Single eco-friendly route, direct comparison, and alternative routes (`preset` / `road` / `rail` / `pipeline` / `transmission`) |
 | `POST` | `/api/route/compare` | Compare `Fastest (Terrain Only)`, `Balanced (Recommended)`, and `Greenest (Forest Avoidance)` presets in one GEE grid fetch, with forest-crossing segments, impact components, and Pareto sweep |
@@ -162,13 +162,13 @@ python -m venv .venv
   - **C2 & C3 Impact & Compliance Review** (`#route-assessment-panel`): `#buffer-width-select` (`500 m`, `1000 m` default, `2000 m`), `#approved-boundary-input` / `#approved-boundary-file` GeoJSON upload, `#assess-impact-compliance-btn`, `#detect-corridor-clearings-btn`, `#impact-results`, `#compliance-results`, `#route-change-results`
 - **Right (`#layer-tool`)**: Toggleable base layer, `#layer-forest`, `#layer-loss`, `#layer-clearings` (C1), `#layer-states`, `#layer-districts`, `#layer-fastest-route` (`#ff7f00` dashed), `#layer-balanced-route` (`#377eb8` solid), `#layer-greenest-route` (`#4daf4a` dotted), `#layer-forest-segments` (`#d62728` dashed)
 
-### Key JS State (`app.js:169-223`)
+### Key JS State (`app.js:169-224`)
 ```js
 state = {
   map: L.Map,
   layers: { base, forestCover, forestLoss, clearings, states, districts, routes: { fastest, balanced, greenest }, forestSegments, startMarker, endMarker },
   ui: { leftPaneOpen, routeToolOpen, routeMode, placingPoint, selectedPreset, selectedState, selectedDistrict, layerToolOpen },
-  data: { states, districts, currentTrendData, lastRouteData, lastEcoRouteCorridor, lastImpactData, lastComplianceData, lastChangeData },
+  data: { states, districts, currentTrendData, lastRouteData, lastEcoRouteCorridor, lastImpactData, lastComplianceData, lastChangeData, lastAssessmentPreset },
   controllers: { districts, metrics, trend, route, impact, compliance, change },
   metricsJob: null
 }
@@ -193,11 +193,11 @@ state = {
 
 | Issue | Status / Workaround |
 |-------|---------------------|
-| `sampleRectangle` `262,144`-pixel limit | `_compute_adaptive_corridor` in `scripts/metrics_hansen.py` auto-scales resolution (up to `500 m`) and shrinks corridor buffer to stay under `220,000` pixels; routes `>= 100 km` use GEE detour (`generate_alternative_routes_gee`) |
+| `sampleRectangle` `262,144`-pixel limit | `_compute_adaptive_corridor` in `scripts/metrics_hansen.py` auto-scales resolution (up to `500 m`) and shrinks corridor buffer to stay under `220,000` pixels; `main.py` runs `compute_route_local` when `use_local_routing=True` and falls back to `generate_alternative_routes_gee` on error or when `use_local_routing=False` (`compute_route_gee_hansen` exists in `scripts/route_local.py` as a standalone GEE helper) |
 | No city polygon dataset in GEE | Districts only (`FAO/GAUL/2025/level2`) per `docs/decisions.md` D1 |
 | In-memory job store (`jobs` dict) | Thread-safe & bounded (`MAX_JOBS=500`, `3600s` TTL), but does not survive process restarts; PostgreSQL `routing_jobs` schema + `scripts/db_migrate.py` ready for multi-worker production (D1) |
 | M2 accuracy validation blocked on field data | Framework (`scripts/accuracy_assessment.py`, `POST /api/accuracy`) is implemented and tested, but requires real GPS ground-truth samples (never synthesize ground truth) |
-| Legacy `scripts/metrics.py` | Retained only as an explicit fallback (`use_hansen=False` or `--dataset dw`); Hansen GFC (`metrics_hansen.py`) is the default everywhere |
+| Legacy `scripts/metrics.py` | Retained for `POST /api/metrics` default (`use_hansen=False`, serving the 76 cached `dynamic_world` rows instantaneously) and `--dataset dw`; pass `use_hansen=True` on `POST /api/metrics` (or use `GET /api/metrics`, which defaults to `use_hansen=True`) for Hansen GFC (`scripts/metrics_hansen.py`) |
 
 ---
 

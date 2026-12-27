@@ -22,7 +22,7 @@ Domain & Policy Rules (AGENTS.md & docs/boundary_source.md M4):
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import ee
 
@@ -43,23 +43,23 @@ REVIEW_DISCLAIMER = (
 def _coerce_ee_geometry(obj: Any, name: str = "geometry") -> ee.Geometry:
     """Convert GeoJSON dict, ee.Feature, ee.FeatureCollection, or ee.Geometry to ee.Geometry."""
     if isinstance(obj, ee.Geometry):
-        return obj
+        return cast(ee.Geometry, obj)
     if isinstance(obj, ee.Feature):
-        return obj.geometry()
+        return cast(ee.Geometry, obj.geometry())
     if isinstance(obj, ee.FeatureCollection):
-        return obj.geometry()
+        return cast(ee.Geometry, obj.geometry())
     if isinstance(obj, dict):
         obj_type = obj.get("type")
         if obj_type == "Feature":
             if not obj.get("geometry"):
                 raise ValueError(f"{name} GeoJSON Feature must contain a non-null 'geometry'")
-            return ee.Geometry(obj["geometry"])
+            return cast(ee.Geometry, ee.Geometry(obj["geometry"]))
         if obj_type == "FeatureCollection":
             features = obj.get("features", [])
             if not features:
                 raise ValueError(f"{name} GeoJSON FeatureCollection cannot be empty")
-            return ee.FeatureCollection(obj).geometry()
-        return ee.Geometry(obj)
+            return cast(ee.Geometry, ee.FeatureCollection(obj).geometry())
+        return cast(ee.Geometry, ee.Geometry(obj))
     raise TypeError(
         f"{name} must be an ee.Geometry, ee.Feature, ee.FeatureCollection, or GeoJSON dict"
     )
@@ -72,8 +72,10 @@ def _is_vector_input(obj: Any) -> bool:
 
 def _validate_india_bounds(ee_geom: ee.Geometry, name: str = "geometry") -> None:
     """Ensure geometry bounding box falls within India scope [68, 6, 98, 38]."""
-    bounds = ee_geom.bounds().getInfo()
-    coords = bounds["coordinates"][0]
+    bounds = ee_geom.bounds().getInfo() or {}
+    coords = bounds.get("coordinates", [[]])[0]
+    if not coords:
+        raise ValueError(f"Unable to validate {name} bounds within India scope {INDIA_BOUNDS}")
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
     if (
@@ -173,10 +175,11 @@ def check_boundary_compliance(
                 reducer=ee.Reducer.sum(),
                 geometry=eval_geom,
                 scale=scale,
-                maxPixels=1e9,
+                maxPixels=1_000_000_000,
                 bestEffort=True,
             )
             .getInfo()
+            or {}
         )
         total_ha = float(stats.get("total") or 0.0)
         inside_ha = float(stats.get("inside") or 0.0)
@@ -196,7 +199,7 @@ def check_boundary_compliance(
                 "inside": inside_geom.area(maxError=1).divide(10000.0),
                 "outside": outside_geom.area(maxError=1).divide(10000.0),
             }
-        ).getInfo()
+        ).getInfo() or {}
 
         total_ha = float(stats.get("total") or 0.0)
         inside_ha = float(stats.get("inside") or 0.0)

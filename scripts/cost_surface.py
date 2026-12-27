@@ -12,18 +12,16 @@ Runs in: GEE
 """
 
 import os
+import re
 import ee
 from typing import Optional, Dict, Any, cast
 
 from metrics import get_dynamic_world_forest, get_annual_forest_loss
 from metrics_hansen import (
-    HANSEN_GFC,
-    SENTINEL2_COLLECTION,
     SRTM_DEM,
     WDPA_COLLECTION,
     JRC_WATER,
     DEFAULT_TREE_COVER_THRESHOLD,
-    INDIA_BOUNDS,
     get_forest_mask_year,
     get_hansen_image,
     get_india_geometry,
@@ -129,7 +127,11 @@ def create_protected_areas_cost_surface(
     if region is None:
         region = get_india_geometry()
 
-    wdpa = ee.FeatureCollection(WDPA_COLLECTION).filterBounds(region)
+    wdpa = (
+        ee.FeatureCollection(WDPA_COLLECTION)
+        .filter(ee.Filter.eq('PARENT_ISO', 'IND'))
+        .filterBounds(region)
+    )
     protected_raster = (wdpa.reduceToImage(
         properties=['WDPAID'],
         reducer=ee.Reducer.first()
@@ -289,7 +291,7 @@ def get_cost_surface_tile_url(
         vis_params: Visualization parameters
 
     Returns:
-        Tile URL template string
+        Tile URL template string (contains an access token; never log the raw URL).
     """
     if vis_params is None:
         vis_params = {
@@ -317,5 +319,6 @@ if __name__ == '__main__':
     print("Composite cost surface created")
 
     url = get_cost_surface_tile_url(cost)
-    print(f"Tile URL: {url}")
+    redacted_url = re.sub(r'([?&]token=)[^&]+', r'\1<REDACTED>', url)
+    print(f"Tile URL: {redacted_url}")
 

@@ -8,7 +8,7 @@ An interactive web application for monitoring forest cover in India and generati
 
 - **India Forest Cover Map** — Hansen GFC v1.13 (`30%` canopy threshold, 30 m resolution, `2000–2024`) served via a server-side PNG tile proxy (`tile_server/cache.py`, no raw GEE tokens exposed)
 - **State & District Metrics** — FAO GAUL 2025 Level 1 & Level 2 boundaries, search, forest area (hectares), cover %, annual loss, and 10-year trend (`2015–2024` default)
-- **Composite Cost Surface (M3) & Eco-Friendly Route Comparison (C4, Phases 10–14)** — Multi-factor cost surface combining Hansen canopy cover, historical loss, WDPA protected areas, JRC surface water, and SRTM terrain slope; single-fetch 5-band corridor grid (`cost`, `slope`, `forest_cost`, `protected_cost`, `water_cost`) supports `road`, `rail` (`railway`), `pipeline`, and `transmission` constraints, local 3-preset comparison (`Fastest (Terrain Only)`, `Balanced (Recommended)`, `Greenest (Forest Avoidance)`), Pareto trade-off sweep + automatic knee selection, forest-crossing segment overlays (`< 100 km`), and GEE detour fallback (`>= 100 km`)
+- **Composite Cost Surface (M3) & Eco-Friendly Route Comparison (C4, Phases 10–14)** — Multi-factor cost surface combining Hansen canopy cover, historical loss, WDPA protected areas, JRC surface water, and SRTM terrain slope; single-fetch 5-band corridor grid (`cost`, `slope`, `forest_cost`, `protected_cost`, `water_cost`) supports `road`, `rail` (`railway`), `pipeline`, and `transmission` constraints, local 3-preset comparison (`Fastest (Terrain Only)`, `Balanced (Recommended)`, `Greenest (Forest Avoidance)`), Pareto trade-off sweep + automatic knee selection, forest-crossing segment overlays, and GEE detour fallback (`generate_alternative_routes_gee`) on local grid failure or when `use_local_routing=False`
 - **Two-Year Change Detection (C1)** — Sentinel-2 (`COPERNICUS/S2_SR_HARMONIZED`, 10 m) + Hansen GFC clearing and linear road-like patch detection
 - **Boundary Compliance Screening (C2)** — Compares detected clearings against an official `approved_boundary` GeoJSON or a symmetric `buffer_fallback` (`500 m`, `1000 m` default, or `2000 m`), explicitly recording `boundary_source` and framing flags strictly as evidence for field/regulatory review
 - **Ecological Impact & Fragmentation (C3)** — Computes forest area lost (ha), `connectedComponents` fragmentation indicators, WDPA protected areas & RESOLVE ecoregions crossed, and a composite ecological risk score (`0–100`)
@@ -23,7 +23,7 @@ An interactive web application for monitoring forest cover in India and generati
 │   ├── metrics.py              # Legacy Dynamic World metrics helper
 │   ├── cost_surface.py         # Composite ecological cost surface (forest, loss, WDPA, water, slope)
 │   ├── route.py                # GEE direct, detour, and alternative routing
-│   ├── route_local.py          # Local Dijkstra/A* & alternative routes (<100 km corridors)
+│   ├── route_local.py          # Local Dijkstra/A* & alternative routes (bounded adaptive grids)
 │   ├── change_detection.py     # Sentinel-2 + Hansen clearing & linear feature detection (C1)
 │   ├── compliance.py           # Approved boundary vs. buffer fallback screening (C2)
 │   ├── impact.py               # Fragmentation, WDPA/ecoregion crossings & risk score (C3)
@@ -124,7 +124,7 @@ python -m webmap.backend.main
 
 Navigate to **http://localhost:8000**.
 
-*(For auto-reload during development: `python -m uvicorn webmap.backend.main:app --host 0.0.0.0 --port 8000 --reload`.)*
+*(For auto-reload during development: `python -m uvicorn webmap.backend.main:app --host 127.0.0.1 --port 8000 --reload`.)*
 
 ### 5. Run Offline Tests & Quality Checks
 
@@ -158,6 +158,7 @@ node --check webmap/frontend/app.js
 | `FORESTWATCH_DB_PATH` | `data/forestwatch.db` | Override SQLite cache database path |
 | `FORESTWATCH_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed CORS origins |
 | `FORESTWATCH_HOST` | `127.0.0.1` | Bind host for `python -m webmap.backend.main` |
+| `FORESTWATCH_PORT` | `8000` | Bind port for `python -m webmap.backend.main` |
 | `DATABASE_URL` | — | PostgreSQL + PostGIS connection string for `scripts/db_migrate.py` |
 | `GCS_BUCKET` | — | Target GCS bucket for `scripts/export_tiles.py` COG exports |
 
@@ -169,7 +170,7 @@ node --check webmap/frontend/app.js
 | `/api/cache/stats` | `GET` | SQLite metrics cache and in-memory `TileServerCache` statistics |
 | `/api/states` | `GET` | Indian state boundaries (FAO GAUL 2025 Level 1, pre-compressed gzip support) |
 | `/api/districts?state=X` | `GET` | District boundaries for a state (FAO GAUL 2025 Level 2) |
-| `/api/metrics` | `POST` / `GET` | Forest metrics for region/geometry (SQLite cache hit or async GEE job via `POST`; sync via `GET`) |
+| `/api/metrics` | `POST` / `GET` | Forest metrics for region/geometry (`POST` defaults to `use_hansen=False` to serve the 76 cached `dynamic_world` rows instantaneously, pass `use_hansen=True` for Hansen GFC; `GET` defaults to `use_hansen=True`) |
 | `/api/metrics/status/{job_id}` | `GET` | Poll bounded async metrics job (`MAX_JOBS=500`, `3600s` TTL) |
 | `/api/route` | `POST` | Single eco-friendly route, direct comparison, and alternatives (`road` / `rail` / `pipeline` / `transmission`, optional `preset`) |
 | `/api/route/compare` | `POST` | 3-preset route comparison (`fastest`, `balanced`, `greenest`), forest-crossing segments, impact breakdown, and Pareto knee sweep |

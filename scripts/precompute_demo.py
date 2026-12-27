@@ -137,7 +137,9 @@ def compute_and_store_state(state: Dict[str, Any], use_hansen: bool = True) -> b
             year_start=YEAR_START,
             year_end=YEAR_END,
             scale_used=metrics.get('scaleUsed', default_scale),
-            metrics=metrics
+            metrics=metrics,
+            method="hansen_gfc" if use_hansen else "dynamic_world",
+            tree_cover_threshold=int(metrics.get("methodology", {}).get("treeCoverThreshold", 30)),
         )
         print(f"    ✓ {name}: {metrics['forestAreaHa']:.0f} ha forest, "
               f"{metrics['forestCoverPct']:.1f}% cover, "
@@ -167,7 +169,9 @@ def compute_and_store_district(
             year_start=YEAR_START,
             year_end=YEAR_END,
             scale_used=metrics.get('scaleUsed', default_scale),
-            metrics=metrics
+            metrics=metrics,
+            method="hansen_gfc" if use_hansen else "dynamic_world",
+            tree_cover_threshold=int(metrics.get("methodology", {}).get("treeCoverThreshold", 30)),
         )
         print(f"      ✓ {name}: {metrics['forestAreaHa']:.0f} ha forest, "
               f"{metrics['forestCoverPct']:.1f}% cover")

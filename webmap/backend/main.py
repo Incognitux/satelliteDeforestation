@@ -533,8 +533,17 @@ class MaxRequestBodySizeMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = dict(scope.get("headers") or [])
-        raw_cl = headers.get(b"content-length")
+        raw_headers = scope.get("headers") or []
+        cl_values = [v for k, v in raw_headers if k.lower() == b"content-length"]
+        if len({v.strip() for v in cl_values}) > 1:
+            resp = JSONResponse(
+                status_code=400,
+                content={"detail": "Conflicting Content-Length headers."},
+            )
+            await resp(scope, receive, send)
+            return
+        raw_cl = cl_values[0] if cl_values else None
+        headers = {k.lower(): v for k, v in raw_headers}
         if raw_cl is not None:
             try:
                 content_length = int(raw_cl.decode("ascii").strip())
@@ -967,13 +976,18 @@ class AccuracyRequest(BaseModel):
         if v is None:
             return None
         _check_serialized_size(v, label="reference_samples")
-        if isinstance(v, dict) and v.get("features") is not None:
+        if isinstance(v, dict):
+            if not v:
+                return v
+            if v.get("type") != "FeatureCollection":
+                raise ValueError("reference_samples object must be a GeoJSON FeatureCollection.")
             features = v.get("features")
-            if isinstance(features, list):
-                if len(features) > 2000:
-                    raise ValueError("reference_samples cannot contain more than 2000 features.")
-                if features:
-                    _validate_geojson_in_india(v, label="reference_samples")
+            if not isinstance(features, list):
+                raise ValueError("reference_samples FeatureCollection must contain a 'features' list.")
+            if len(features) > 2000:
+                raise ValueError("reference_samples cannot contain more than 2000 features.")
+            if features:
+                _validate_geojson_in_india(v, label="reference_samples")
         elif isinstance(v, list):
             if len(v) > 2000:
                 raise ValueError("reference_samples cannot contain more than 2000 records.")
@@ -1125,7 +1139,7 @@ def _load_districts_geojson_payloads_sync(state: str) -> Tuple[bytes, bytes]:
         geojson = state_districts.getInfo() or {}
         gee_features = geojson.get("features", [])
         if not gee_features:
-            raise HTTPException(status_code=404, detail=f"No districts found for state: {state}")
+            raise HTTPException(status_code=404, detail="No districts found for the requested state.")
 
         bulk_rows: List[Dict[str, Any]] = []
         for feature in gee_features:
@@ -1357,7 +1371,7 @@ def _compute_route_sync(request: RouteRequest) -> Dict[str, Any]:
             local_fallback_reason = str(local_result["fallback_reason"])
             logger.warning(
                 "Local routing fallback triggered: %s",
-                local_fallback_reason,
+                _redact_tile_tokens(local_fallback_reason),
             )
 
         if local_method != "local_dijkstra_fallback":
@@ -1515,8 +1529,12 @@ def _compute_route_sync(request: RouteRequest) -> Dict[str, Any]:
     result.setdefault("impactComponents", {})
     result.setdefault("preset", request.preset or "balanced")
     if local_fallback_reason is not None:
+        logger.warning(
+            "Local routing fell back to GEE detour comparison: %s",
+            _redact_tile_tokens(local_fallback_reason),
+        )
         result["method"] = "local_dijkstra_fallback"
-        result["fallback_reason"] = local_fallback_reason
+        result["fallback_reason"] = "Local cost grid routing fell back to GEE detour comparison."
     else:
         result["method"] = "gee_detour_hansen"
     return result
@@ -1974,7 +1992,8 @@ async def get_districts(
     except HTTPException:
         raise
     except Exception:
-        logger.exception("Failed to load districts for state=%s", state_name)
+        safe_state_name = state_name.replace("\r", " ").replace("\n", " ")
+        logger.exception("Failed to load districts for state=%s", safe_state_name)
         raise HTTPException(status_code=500, detail="Failed to load district boundaries.")
 
 
@@ -2064,6 +2083,7 @@ async def get_metrics(request: MetricsRequest) -> JSONResponse:
         except Exception:
             with _jobs_lock:
                 _active_metrics_job_ids.discard(job_id)
+                jobs.pop(job_id, None)
             raise
 
         return JSONResponse(
@@ -2468,11 +2488,14 @@ async def cost_surface_tile(
     x: int = Path(..., ge=0),
     y: int = Path(..., ge=0),
     year: int = Query(2024, ge=2000, le=2024),
-    infrastructure_type: str = Query("road", pattern="^(road|rail|railway)$"),
+    infrastructure_type: str = Query(
+        "road",
+        pattern="^(road|rail|railway|pipeline|transmission)$",
+    ),
 ) -> Response:
     """Serve cost surface PNG tiles proxied via TileServerCache."""
     _validate_tile_xyz(z, x, y)
-    infra = "rail" if infrastructure_type in ("rail", "railway") else "road"
+    infra = _normalize_infrastructure_type(infrastructure_type)
     vis_params = {
         "min": 1,
         "max": 50,

@@ -48,14 +48,14 @@ Records of all DECISION items from TASKS.md.
 
 ## D6. C1 — Default Reference Years & Case-Study Infrastructure
 - **Status**: Selected Default (Pending Team Sign-off)
-- **Reference Years**: **`2019` vs `2024`** baseline 5-year comparison window, user-configurable within Hansen GFC availability (`2000–2024`, matching `MetricsRequest` in `webmap/backend/main.py:781`, and `ChangeRequest` `2015–2024` in `webmap/backend/main.py:825`).
-- **Case-Study Infrastructure Default**: **`"road"`** as the default infrastructure type (matching `RouteRequest.infrastructure_type = "road"` in `webmap/backend/main.py:679` and `scripts/metrics_hansen.py`), with **`"rail"`** (also normalized from `"railway"`), **`"pipeline"`**, and **`"transmission"`** supported via `_normalize_infrastructure_type` (`webmap/backend/main.py:291`).
+- **Reference Years**: **`2019` vs `2024`** baseline 5-year comparison window, user-configurable within Hansen GFC availability (`2000–2024`, matching `MetricsRequest` in `webmap/backend/main.py:790`, and `ChangeRequest` `2015–2024` in `webmap/backend/main.py:834`).
+- **Case-Study Infrastructure Default**: **`"road"`** as the default infrastructure type (matching `RouteRequest.infrastructure_type = "road"` in `webmap/backend/main.py:691` and `scripts/metrics_hansen.py`), with **`"rail"`** (also normalized from `"railway"`), **`"pipeline"`**, and **`"transmission"`** supported via `_normalize_infrastructure_type` (`webmap/backend/main.py:290`).
 
 ## D7. W1–W4 — Web Stack, GEE Authentication & Hosting
 - **Status**: Selected Default (Pending Team Sign-off)
 - **W1 (Frontend)**: Keep **Vanilla HTML/CSS/JS + Leaflet** (`webmap/frontend/index.html`, `app.js`, `style.css`, Leaflet loaded via CDN with SRI) for zero build latency and no Node.js toolchain requirement (extends D3).
 - **W2 (Backend)**: Keep **FastAPI** (`webmap/backend/main.py`, served via `uvicorn`, defaulting bind host to `FORESTWATCH_HOST=127.0.0.1`).
-- **W3 (GEE Auth for Web App)**: Service account authentication via `GOOGLE_APPLICATION_CREDENTIALS` + `EE_PROJECT` environment variables (`EE_PROJECT` is **required** with no hardcoded fallback in `webmap/backend/main.py:148-193`; uninitialized GEE returns HTTP `503` via `_require_ee()`) for web/server deployments, with interactive OAuth (`python init.py` / `earthengine authenticate`) fallback for local development. Credentials must never be committed.
+- **W3 (GEE Auth for Web App)**: Service account authentication via `GOOGLE_APPLICATION_CREDENTIALS` + `EE_PROJECT` environment variables (`EE_PROJECT` is **required** with no hardcoded fallback in `webmap/backend/main.py:148-174`; uninitialized GEE returns HTTP `503` via `_require_ee()`) for web/server deployments, with interactive OAuth (`python init.py` / `earthengine authenticate`) fallback for local development. Credentials must never be committed.
 - **W4 (Hosting)**: Local development via `uvicorn` (`python -m webmap.backend.main`); production target is a containerized FastAPI service (e.g., Cloud Run or any Python container host) with static/CDN-compatible frontend assets.
 
 ## D8. D1 & T1 — Database Persistence & Persistent Tile Serving
@@ -65,7 +65,7 @@ Records of all DECISION items from TASKS.md.
 
 ## D9. P1 — Python Version, Packaging, Linting & License
 - **Status**: Selected Default (Pending Team Sign-off)
-- **Python Version**: **`3.14`** for local `.venv` (`notebooks/00_gee_check_output.ipynb` verified on Python `3.14.10`; minimum syntax compatibility `>=3.10` in `pyproject.toml:10`, `requirements.txt:1`).
+- **Python Version**: **`3.14`** for local `.venv` (currently `Python 3.14.3` locally; `notebooks/00_gee_check_output.ipynb` metadata records `3.14.10`; minimum syntax compatibility `>=3.10` in `pyproject.toml:10`, `requirements.txt:1`).
 - **Dependency Management**: **`pip`** with `requirements.txt` (core runtime) and `pyproject.toml` (package metadata + `[dev]` and `[web]` optional dependency groups).
 - **Linter & Formatter**: **`ruff`** (`[tool.ruff]` in `pyproject.toml:46-48`, `line-length = 100`, `target-version = "py310"`).
 - **License**: **MIT License**.
@@ -93,7 +93,7 @@ Records of all DECISION items from TASKS.md.
   - **Blocker**: Live public Overpass API endpoints are too unreliable/rate-limited for interactive user routing requests, and no offline Geofabrik vector store exists in the repo.
 - **E2 (Cost Grid Rasterization — PASS on synthetic fallback)**:
   - Pure-`numpy` supercover line rasterization (`notebooks/osm_feasibility_check.py:rasterize_lines_numpy`) onto `100 m` `EPSG:4326` grids runs in `0.0001–0.0002 s` (`200x200`) and `0.0005–0.0009 s` (`450x450`) with zero heavy GIS dependencies.
-  - Applying a `0.2–0.5x` cost discount (`0.3x` tested) integrates into `CostGrid` (`scripts/route_local.py`), with one minor note: `get_neighbors` (`scripts/route_local.py:305`) currently floors `weighted_cost` at `1.0` (`1.0 + max(0.0, raw_cost - 1.0) * forest_weight`), so forest cells get the full discount while sub-`1.0` open-land discounts would require a small update to `get_neighbors` (`heuristic` already uses `min(1.0, grid.min_cost)`).
+  - Applying a `0.2–0.5x` cost discount (`0.3x` tested) integrates into `CostGrid` (`scripts/route_local.py`), with one minor note: `_cell_traversal_cost` (`scripts/route_local.py:458`, called by `get_neighbors` at `scripts/route_local.py:569`) currently floors `weighted_cost` at `1.0` (`1.0 + max(0.0, raw_cost - 1.0) * config.forest_weight` and `return max(1.0, weighted_cost)`), so forest cells get the full discount while sub-`1.0` open-land discounts would require a small update to `_cell_traversal_cost` (`heuristic` already uses `min(1.0, grid.min_cost)`).
 - **E3 (Routing Runtime Benchmark — PASS on synthetic `200x200` grid)**:
   - 8-connected routing via `scripts/route_local.py:dijkstra_shortest_path` on a synthetic `200x200` (`20 km x 20 km` @ `100 m`) `CostGrid` with a `0.3x` corridor discount mask completed well under the `<10 s` target:
     - **Dijkstra** (`use_astar=False`): `0.0579–2.1929 s` across runs (`312` cells, total cost `985.37`).

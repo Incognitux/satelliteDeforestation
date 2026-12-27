@@ -150,22 +150,19 @@
               </div>
             </div>
             <div class="checkbox-group">
-              <label class="checkbox-label">
-                <input type="checkbox" id="include-protected" checked>
-                <span>Avoid Protected Areas (WDPA)</span>
+              <label class="checkbox-label" title="Always enabled in composite cost surface">
+                <input type="checkbox" id="include-protected" checked disabled>
+                <span>WDPA Protected Areas</span>
               </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="include-corridors" checked>
-                <span>Avoid Wildlife Corridors</span>
+              <label class="checkbox-label" title="Always enabled in composite cost surface">
+                <input type="checkbox" id="include-rivers" checked disabled>
+                <span>Rivers &amp; Surface Water</span>
               </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="include-rivers">
-                <span>Penalize River Crossings</span>
+              <label class="checkbox-label" title="Always enabled in composite cost surface">
+                <input type="checkbox" id="include-slope" checked disabled>
+                <span>Terrain Slope</span>
               </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="include-slope" checked>
-                <span>Include Terrain Slope</span>
-              </label>
+              <span class="input-hint" style="grid-column: 1 / -1;">Always enabled in composite cost surface. Wildlife/ecoregion crossings are assessed in Impact Analysis after routing.</span>
             </div>
           </div>
         </details>

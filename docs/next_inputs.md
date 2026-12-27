@@ -3,7 +3,7 @@
 **Canonical Task Tracker:** [`../TASKS.md`](../TASKS.md)  
 **Scope:** India only (`[68.0, 6.0, 98.0, 38.0]`, `EPSG:4326`)
 
-All offline engineering, security hardening, and verification checks (`67` offline unit/security/calibration/harness tests, `ruff`, and `mypy`) are complete. The remaining open tasks (**`B2`**, **`W2`**, **`R3`**, and **`M2`**) require external credentials, live outputs, or real ground-truth data from you before they can be verified and ticked off.
+All offline engineering, security hardening, and verification checks (`68` total tests: `67` offline unit/security/calibration/harness tests passed, `1` live GEE smoke test skipped; `ruff` and `mypy` pass locally) are complete. The remaining open tasks (**`B2`**, **`W2`**, **`R3`**, and **`M2`**) require external credentials, live outputs, or real ground-truth data from you before they can be verified and ticked off.
 
 ---
 

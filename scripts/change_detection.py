@@ -24,7 +24,7 @@ Domain Rules:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import ee
 
@@ -44,20 +44,20 @@ MAX_GEOJSON_FEATURES = 50
 def _coerce_ee_geometry(geometry: Any) -> ee.Geometry:
     """Convert a GeoJSON dict, ee.Feature, ee.FeatureCollection, or ee.Geometry to ee.Geometry."""
     if isinstance(geometry, ee.Geometry):
-        return geometry
+        return cast(ee.Geometry, geometry)
     if isinstance(geometry, ee.Feature):
-        return geometry.geometry()
+        return cast(ee.Geometry, geometry.geometry())
     if isinstance(geometry, ee.FeatureCollection):
-        return geometry.geometry()
+        return cast(ee.Geometry, geometry.geometry())
     if isinstance(geometry, dict):
         geom_type = geometry.get("type")
         if geom_type == "Feature":
             if "geometry" not in geometry or geometry["geometry"] is None:
                 raise ValueError("GeoJSON Feature must contain a non-null 'geometry'")
-            return ee.Geometry(geometry["geometry"])
+            return cast(ee.Geometry, ee.Geometry(geometry["geometry"]))
         if geom_type == "FeatureCollection":
-            return ee.FeatureCollection(geometry).geometry()
-        return ee.Geometry(geometry)
+            return cast(ee.Geometry, ee.FeatureCollection(geometry).geometry())
+        return cast(ee.Geometry, ee.Geometry(geometry))
     raise TypeError(
         "geometry must be an ee.Geometry, ee.Feature, ee.FeatureCollection, or GeoJSON dict"
     )
@@ -65,8 +65,10 @@ def _coerce_ee_geometry(geometry: Any) -> ee.Geometry:
 
 def _validate_india_bounds(ee_geom: ee.Geometry) -> None:
     """Ensure geometry bounding box falls within India scope [68, 6, 98, 38]."""
-    bounds = ee_geom.bounds().getInfo()
-    coords = bounds["coordinates"][0]
+    bounds = ee_geom.bounds().getInfo() or {}
+    coords = bounds.get("coordinates", [[]])[0]
+    if not coords:
+        raise ValueError(f"Unable to validate geometry bounds within India scope {INDIA_BOUNDS}")
     lons = [c[0] for c in coords]
     lats = [c[1] for c in coords]
     if (
@@ -101,7 +103,7 @@ def _mask_s2_clouds(image: ee.Image) -> ee.Image:
     )
 
     combined_mask = qa_mask.And(scl_mask)
-    return image.updateMask(combined_mask).select(["B4", "B8"]).divide(10000.0)
+    return cast(ee.Image, image.updateMask(combined_mask).select(["B4", "B8"]).divide(10000.0))
 
 
 def get_s2_annual_ndvi(
@@ -138,7 +140,7 @@ def get_s2_annual_ndvi(
 
     composite = collection.median().clip(geometry)
     ndvi = composite.normalizedDifference(["B8", "B4"]).rename(f"ndvi_{year}")
-    return ndvi
+    return cast(ee.Image, ndvi)
 
 
 def build_change_mask_image(
@@ -250,7 +252,7 @@ def _classify_clearing_patches(
         geometryType="polygon",
         eightConnected=True,
         labelProperty="patch_id",
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True,
     )
 
@@ -279,17 +281,20 @@ def _classify_clearing_patches(
         clearing_type = ee.Algorithms.If(
             is_linear.eq(1), "linear_road_like", "patch_clearing"
         )
-        return feature.set(
-            {
-                "areaHa": area_ha,
-                "circularity": circularity,
-                "elongationRatio": elongation,
-                "isLinear": is_linear,
-                "clearingType": clearing_type,
-            }
+        return cast(
+            ee.Feature,
+            feature.set(
+                {
+                    "areaHa": area_ha,
+                    "circularity": circularity,
+                    "elongationRatio": elongation,
+                    "isLinear": is_linear,
+                    "clearingType": clearing_type,
+                }
+            ),
         )
 
-    return patches.map(_annotate_patch)
+    return cast(ee.FeatureCollection, patches.map(_annotate_patch))
 
 
 def detect_forest_change(
@@ -348,7 +353,7 @@ def detect_forest_change(
         reducer=ee.Reducer.sum(),
         geometry=ee_geom,
         scale=scale,
-        maxPixels=1e9,
+        maxPixels=1_000_000_000,
         bestEffort=True,
     )
 
@@ -364,7 +369,7 @@ def detect_forest_change(
             "patchCount": patches_fc.size(),
             "linearPatchCount": linear_fc.size(),
         }
-    ).getInfo()
+    ).getInfo() or {}
 
     capped_fc = patches_fc.sort("areaHa", False).limit(max(1, int(max_features)))
     clearings_geojson = capped_fc.getInfo()
