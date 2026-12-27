@@ -528,8 +528,9 @@ async function showLeftPane(type, feature) {
     detectBtn.textContent = 'Detect Clearings & Roads';
   }
 
-  const name = feature.properties.ADM1_NAME || feature.properties.ADM2_NAME ||
-               feature.properties.NAME_1 || feature.properties.NAME_2 || 'Unknown';
+  const name = type === 'district'
+    ? (feature.properties.ADM2_NAME || feature.properties.NAME_2 || feature.properties.ADM1_NAME || 'Unknown')
+    : (feature.properties.ADM1_NAME || feature.properties.NAME_1 || feature.properties.ADM2_NAME || 'Unknown');
   title.textContent = `${name} — Forest Metrics`;
 
   content.innerHTML = `
@@ -560,7 +561,9 @@ async function showLeftPane(type, feature) {
 
   try {
     const regionType = type === 'state' ? 'state' : 'district';
-    const stateName = type === 'district' ? state.ui.selectedState?.feature?.properties?.ADM1_NAME : null;
+    const stateName = type === 'district'
+      ? (feature.properties.ADM1_NAME || state.ui.selectedState?.feature?.properties?.ADM1_NAME || null)
+      : null;
 
     const response = await fetch(`${CONFIG.apiBase}/metrics`, {
       method: 'POST',

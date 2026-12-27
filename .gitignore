@@ -53,6 +53,7 @@ data/*.he5
 data/*.zip
 data/*.tar.gz
 data/*.rar
+*.log
 
 # OS
 .DS_Store
