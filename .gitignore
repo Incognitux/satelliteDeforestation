@@ -58,6 +58,7 @@ data/*.rar
 # OS
 .DS_Store
 Thumbs.db
+server.log
 
 # IDE
 .vscode/
