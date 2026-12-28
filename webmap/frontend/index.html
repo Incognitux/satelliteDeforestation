@@ -38,6 +38,13 @@
     </div>
   </header>
 
+  <!-- Floating banner shown while placing Start / Destination pins -->
+  <div id="pin-mode-banner" class="pin-mode-banner hidden" role="status" aria-live="polite">
+    <span class="pin-mode-dot" aria-hidden="true"></span>
+    <span id="pin-mode-text">Click map to place Start pin</span>
+    <span class="pin-mode-kbd">Esc to cancel</span>
+  </div>
+
   <!-- Left Pane: Forest Metrics -->
   <aside id="left-pane" class="pane hidden" role="complementary" aria-label="Forest metrics">
     <div class="pane-header">
@@ -255,94 +262,14 @@
     </div>
   </aside>
 
-  <!-- Right Pane: Layer Control -->
-  <aside id="layer-tool" class="pane right hidden" role="complementary" aria-label="Layer control">
-    <div class="pane-header">
-      <h2>Layers</h2>
-      <button id="close-layers" class="pane-close" aria-label="Close layers pane">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="pane-body">
-      <div class="layer-controls" id="layer-controls">
-        <fieldset class="layer-group">
-          <legend>Base Layer</legend>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-base" checked>
-            <span class="layer-label">Light Basemap</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="layer-group">
-          <legend>Forest Data</legend>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-forest" data-layer="forestCover">
-            <span class="layer-label">Forest Cover (2024)</span>
-          </label>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-loss" data-layer="forestLoss">
-            <span class="layer-label">Forest Loss (2024)</span>
-          </label>
-          <label class="layer-toggle" id="layer-clearings-row">
-            <input type="checkbox" id="layer-clearings" data-layer="clearings">
-            <span class="layer-label">Detected Clearings (2019–2024)</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="layer-group">
-          <legend>Boundaries</legend>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-states" checked data-layer="states">
-            <span class="layer-label">State Boundaries</span>
-          </label>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-districts" data-layer="districts">
-            <span class="layer-label">District Boundaries</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="layer-group" id="route-layers-group" hidden>
-          <legend>Routes &amp; Forest Crossings</legend>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-fastest-route" data-layer="routeFastest">
-            <span class="layer-swatch-line" style="border-top: 3px dashed #ff7f00;"></span>
-            <span class="layer-label">Fastest (Terrain Only)</span>
-          </label>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-balanced-route" data-layer="routeBalanced">
-            <span class="layer-swatch-line" style="border-top: 3px solid #377eb8;"></span>
-            <span class="layer-label">Balanced (Recommended)</span>
-          </label>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-greenest-route" data-layer="routeGreenest">
-            <span class="layer-swatch-line" style="border-top: 3px dotted #4daf4a;"></span>
-            <span class="layer-label">Greenest (Forest Avoidance)</span>
-          </label>
-          <label class="layer-toggle">
-            <input type="checkbox" id="layer-forest-segments" data-layer="forestSegments">
-            <span class="layer-swatch-line" style="border-top: 3px dashed #d62728;"></span>
-            <span class="layer-label">Forest-Crossing Segments</span>
-          </label>
-        </fieldset>
-
-        <div class="layer-info" id="layer-info">
-          <p class="placeholder">Click a layer on the map to see details</p>
-        </div>
-      </div>
-    </div>
-  </aside>
-
   <!-- Toolbar (replaces FABs) -->
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Map tools">
     <button id="toggle-route" class="tool-btn" aria-label="Open route tool" aria-controls="route-tool" aria-expanded="false" title="Route Tool">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-    </button>
-    <button id="toggle-layers" class="tool-btn" aria-label="Open layer control" aria-controls="layer-tool" aria-expanded="false" title="Layer Control">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
     </button>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=canopy2"></script>
 </body>
 </html>

@@ -65,6 +65,7 @@ from metrics_hansen import (
     compute_metrics_hansen,
     export_cost_grid_for_routing,
     get_annual_loss_mask,
+    get_canopy_cover_year,
     get_forest_mask_year,
 )
 from route import (
@@ -2416,10 +2417,10 @@ async def forest_cover_tile(
     """Serve forest cover PNG tiles proxied via TileServerCache (no raw GEE tokens exposed)."""
     _validate_tile_xyz(z, x, y)
     vis_params = {
-        "min": 0,
-        "max": 1,
-        "palette": ["#F9F8F4", "#E4EBDA", "#D4DDC7", "#C1CEB1"],
-        "opacity": 0.7,
+        "min": 10,
+        "max": 90,
+        "palette": ["#c7e9c0", "#74c476", "#238b45", "#00441b"],
+        "opacity": 0.72,
     }
     try:
         png_bytes = await asyncio.to_thread(
@@ -2428,7 +2429,7 @@ async def forest_cover_tile(
             z,
             x,
             y,
-            lambda: get_forest_mask_year(year),
+            lambda: get_canopy_cover_year(year, min_display_pct=10),
             vis_params,
             year=year,
         )
@@ -2456,8 +2457,8 @@ async def forest_loss_tile(
     vis_params = {
         "min": 0,
         "max": 1,
-        "palette": ["#fff3e0", "#ff9800", "#f44336", "#b71c1c"],
-        "opacity": 0.8,
+        "palette": ["#d32f2f", "#b71c1c"],
+        "opacity": 0.92,
     }
     try:
         png_bytes = await asyncio.to_thread(
@@ -2466,7 +2467,7 @@ async def forest_loss_tile(
             z,
             x,
             y,
-            lambda: get_annual_loss_mask(year),
+            lambda: get_annual_loss_mask(year).selfMask(),
             vis_params,
             year=year,
         )

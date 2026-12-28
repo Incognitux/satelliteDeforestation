@@ -125,6 +125,37 @@ def get_forest_mask_year(
     return cast(ee.Image, forest.rename(f'forest_{year}'))
 
 
+def get_canopy_cover_year(
+    year: int,
+    region: Optional[ee.Geometry] = None,
+    min_display_pct: int = 10,
+) -> ee.Image:
+    """
+    Get continuous Hansen GFC tree canopy cover % (0-100) for a target year,
+    masked below `min_display_pct` so non-forest stays transparent.
+    """
+    if year < 2000 or year > 2024:
+        raise ValueError(f"Year must be between 2000 and 2024, got {year}")
+
+    hansen = get_hansen_image(region)
+    treecover2000 = hansen.select('treecover2000').toFloat()
+    datamask = hansen.select('datamask')
+    loss = hansen.select('loss')
+    gain = hansen.select('gain')
+    lossyear = hansen.select('lossyear')
+
+    if year == 2000:
+        cover = treecover2000
+    else:
+        loss_mask = loss.And(lossyear.lte(year - 2000)).And(lossyear.gt(0))
+        cover = treecover2000.where(loss_mask, 0)
+        if year >= GAIN_APPLICATION_START_YEAR:
+            cover = cover.where(gain, treecover2000.max(30))
+
+    cover = cover.updateMask(datamask.eq(1)).updateMask(cover.gte(min_display_pct))
+    return cast(ee.Image, cover.rename(f'canopy_{year}'))
+
+
 def get_annual_loss_mask(
     year: int,
     region: Optional[ee.Geometry] = None,

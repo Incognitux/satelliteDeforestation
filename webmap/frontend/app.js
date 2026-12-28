@@ -250,17 +250,17 @@ function initMap() {
     maxZoom: 19
   }).addTo(map);
 
-  // Forest cover layer (GEE tiles)
-  const forestCoverLayer = L.tileLayer(`${CONFIG.tileBase}/forest-cover/{z}/{x}/{y}.png`, {
-    attribution: 'Forest cover: Hansen GFC / GEE',
-    opacity: 0.7,
+  // Forest cover canopy density layer (Hansen GFC / GEE) — visible by default
+  const forestCoverLayer = L.tileLayer(`${CONFIG.tileBase}/forest-cover/{z}/{x}/{y}.png?v=canopy2`, {
+    attribution: 'Forest canopy: Hansen GFC v1.13 / GEE',
+    opacity: 0.72,
     zIndex: 10
-  });
+  }).addTo(map);
 
   // Forest loss layer (GEE tiles)
   const forestLossLayer = L.tileLayer(`${CONFIG.tileBase}/forest-loss/{z}/{x}/{y}.png`, {
     attribution: 'Forest loss: Hansen GFC / GEE',
-    opacity: 0.8,
+    opacity: 0.95,
     zIndex: 11
   });
 
@@ -346,15 +346,14 @@ function onEachStateFeature(feature, layer) {
 
   layer.on({
     mouseover: function() {
+      if (state.ui.routeMode || state.ui.routeToolOpen) return;
       if (state.ui.selectedState !== layer) {
         layer.setStyle({
           weight: 2.5,
           fillOpacity: 0.2
         });
       }
-      if (!state.ui.routeMode) {
-        layer.bindTooltip(escapeHtml(name), { sticky: true, direction: 'top' }).openTooltip();
-      }
+      layer.bindTooltip(escapeHtml(name), { sticky: true, direction: 'top' }).openTooltip();
     },
     mouseout: function() {
       if (state.ui.selectedState !== layer) {
@@ -363,7 +362,7 @@ function onEachStateFeature(feature, layer) {
       layer.unbindTooltip();
     },
     click: function(e) {
-      if (state.ui.routeMode) return;
+      if (state.ui.routeMode || state.ui.routeToolOpen) return;
       onStateClick(feature, layer, e);
     }
   });
@@ -461,25 +460,24 @@ function onEachDistrictFeature(feature, layer) {
 
   layer.on({
     mouseover: function() {
+      if (state.ui.routeMode || state.ui.routeToolOpen) return;
       if (state.ui.selectedDistrict !== layer) {
         layer.setStyle({
           weight: 2,
           fillOpacity: 0.3
         });
       }
-      if (!state.ui.routeMode) {
-        const rawArea = feature?.properties?.forestAreaHa;
-        const hasForestArea =
-          rawArea !== null &&
-          rawArea !== undefined &&
-          rawArea !== '' &&
-          Number.isFinite(Number(rawArea));
-        const forestText = hasForestArea
-          ? `Forest: ${formatNumber(rawArea)} ha`
-          : 'Click for forest metrics';
-        const tooltipHtml = `<strong>${escapeHtml(name)}</strong><br><span>${escapeHtml(forestText)}</span>`;
-        layer.bindTooltip(tooltipHtml, { sticky: true, direction: 'top' }).openTooltip();
-      }
+      const rawArea = feature?.properties?.forestAreaHa;
+      const hasForestArea =
+        rawArea !== null &&
+        rawArea !== undefined &&
+        rawArea !== '' &&
+        Number.isFinite(Number(rawArea));
+      const forestText = hasForestArea
+        ? `Forest: ${formatNumber(rawArea)} ha`
+        : 'Click for forest metrics';
+      const tooltipHtml = `<strong>${escapeHtml(name)}</strong><br><span>${escapeHtml(forestText)}</span>`;
+      layer.bindTooltip(tooltipHtml, { sticky: true, direction: 'top' }).openTooltip();
     },
     mouseout: function() {
       if (state.ui.selectedDistrict !== layer) {
@@ -488,7 +486,7 @@ function onEachDistrictFeature(feature, layer) {
       layer.unbindTooltip();
     },
     click: function(e) {
-      if (state.ui.routeMode) return;
+      if (state.ui.routeMode || state.ui.routeToolOpen) return;
       onDistrictClick(feature, layer, e);
     }
   });
@@ -1011,15 +1009,23 @@ function initRouteTool() {
     routeTool.classList.toggle('hidden', !state.ui.routeToolOpen);
     toggleBtn.setAttribute('aria-expanded', String(state.ui.routeToolOpen));
 
-    if (state.ui.routeToolOpen && state.ui.layerToolOpen) {
-      state.ui.layerToolOpen = false;
-      document.getElementById('layer-tool').classList.add('hidden');
-      document.getElementById('toggle-layers').setAttribute('aria-expanded', 'false');
+    if (state.ui.routeToolOpen) {
+      // Auto-start pin placement if endpoints are still empty
+      const hasStart = Boolean(startInput.dataset.lat);
+      const hasEnd = Boolean(endInput.dataset.lat);
+      if (!hasStart) {
+        enterRouteMode('start');
+      } else if (!hasEnd) {
+        enterRouteMode('end');
+      }
+    } else {
+      exitRouteMode();
     }
   });
 
   closeBtn.addEventListener('click', () => {
     abortRouteAnalysisControllers();
+    exitRouteMode();
     state.ui.routeToolOpen = false;
     routeTool.classList.add('hidden');
     toggleBtn.setAttribute('aria-expanded', 'false');
@@ -1027,6 +1033,12 @@ function initRouteTool() {
 
   startInput.addEventListener('click', () => enterRouteMode('start'));
   endInput.addEventListener('click', () => enterRouteMode('end'));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.ui.routeMode) {
+      exitRouteMode();
+    }
+  });
 
   if (routeForm) {
     routeForm.addEventListener('submit', generateRoute);
@@ -1203,16 +1215,55 @@ function abortRouteAnalysisControllers() {
   abortAnalysisControllers();
 }
 
+function updatePinHints() {
+  const startInput = document.getElementById('start-point');
+  const endInput = document.getElementById('end-point');
+  const startHint = document.getElementById('start-hint');
+  const endHint = document.getElementById('end-hint');
+  const startGroup = startInput?.closest('.input-group');
+  const endGroup = endInput?.closest('.input-group');
+
+  const placing = state.ui.routeMode ? state.ui.placingPoint : null;
+  if (startGroup) startGroup.classList.toggle('placing-start', placing === 'start');
+  if (endGroup) endGroup.classList.toggle('placing-end', placing === 'end');
+
+  if (startHint) {
+    if (placing === 'start') {
+      startHint.textContent = 'Now click on the map to place Start pin';
+    } else if (startInput?.dataset.lat) {
+      startHint.textContent = 'Set — drag pin on map or click here to move';
+    } else {
+      startHint.textContent = 'Click on map to set';
+    }
+  }
+  if (endHint) {
+    if (placing === 'end') {
+      endHint.textContent = 'Now click on the map to place Destination pin';
+    } else if (endInput?.dataset.lat) {
+      endHint.textContent = 'Set — drag pin on map or click here to move';
+    } else {
+      endHint.textContent = 'Click on map to set';
+    }
+  }
+}
+
 function enterRouteMode(pointType) {
   state.ui.routeMode = true;
   state.ui.placingPoint = pointType;
 
-  const startInput = document.getElementById('start-point');
-  const endInput = document.getElementById('end-point');
+  const banner = document.getElementById('pin-mode-banner');
+  const bannerText = document.getElementById('pin-mode-text');
+  if (banner) {
+    banner.classList.remove('hidden');
+    banner.classList.toggle('placing-end', pointType === 'end');
+  }
+  if (bannerText) {
+    bannerText.textContent = pointType === 'start'
+      ? 'Click map to place Start pin (S)'
+      : 'Click map to place Destination pin (D)';
+  }
 
-  startInput.style.background = pointType === 'start' ? '#e8f5e9' : '';
-  endInput.style.background = pointType === 'end' ? '#e8f5e9' : '';
-
+  updatePinHints();
   state.map.getContainer().style.cursor = 'crosshair';
 }
 
@@ -1220,12 +1271,10 @@ function exitRouteMode() {
   state.ui.routeMode = false;
   state.ui.placingPoint = null;
 
-  const startInput = document.getElementById('start-point');
-  const endInput = document.getElementById('end-point');
+  const banner = document.getElementById('pin-mode-banner');
+  if (banner) banner.classList.add('hidden');
 
-  startInput.style.background = '';
-  endInput.style.background = '';
-
+  updatePinHints();
   state.map.getContainer().style.cursor = '';
 }
 
@@ -1234,16 +1283,27 @@ function onMapClick(e) {
 
   const { lat, lng } = e.latlng;
   const coordStr = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  const placed = state.ui.placingPoint;
 
-  if (state.ui.placingPoint === 'start') {
+  if (placed === 'start') {
     setStartPoint(lat, lng, coordStr);
-  } else if (state.ui.placingPoint === 'end') {
+  } else if (placed === 'end') {
     setEndPoint(lat, lng, coordStr);
   }
 
   clearRouteError();
-  exitRouteMode();
   updateGenerateButton();
+
+  // Auto-advance to the other endpoint if it isn't set yet
+  const hasStart = Boolean(document.getElementById('start-point')?.dataset.lat);
+  const hasEnd = Boolean(document.getElementById('end-point')?.dataset.lat);
+  if (placed === 'start' && !hasEnd) {
+    enterRouteMode('end');
+  } else if (placed === 'end' && !hasStart) {
+    enterRouteMode('start');
+  } else {
+    exitRouteMode();
+  }
 }
 
 function setStartPoint(lat, lng, coordStr) {
@@ -1255,14 +1315,25 @@ function setStartPoint(lat, lng, coordStr) {
   if (state.layers.startMarker) {
     state.map.removeLayer(state.layers.startMarker);
   }
-  state.layers.startMarker = L.marker([lat, lng], {
+  const marker = L.marker([lat, lng], {
+    draggable: true,
     icon: L.divIcon({
       className: 'route-marker start',
-      html: '<div class="marker-dot"></div>',
-      iconSize: [24, 24],
-      iconAnchor: [12, 12]
+      html: '<div class="marker-dot">S</div>',
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
     })
   }).addTo(state.map);
+  marker.bindTooltip('Start — drag to adjust', { direction: 'top', offset: [0, -14] });
+  marker.on('dragend', (ev) => {
+    const pos = ev.target.getLatLng();
+    input.value = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`;
+    input.dataset.lat = pos.lat;
+    input.dataset.lng = pos.lng;
+    updatePinHints();
+    updateGenerateButton();
+  });
+  state.layers.startMarker = marker;
 }
 
 function setEndPoint(lat, lng, coordStr) {
@@ -1274,14 +1345,25 @@ function setEndPoint(lat, lng, coordStr) {
   if (state.layers.endMarker) {
     state.map.removeLayer(state.layers.endMarker);
   }
-  state.layers.endMarker = L.marker([lat, lng], {
+  const marker = L.marker([lat, lng], {
+    draggable: true,
     icon: L.divIcon({
       className: 'route-marker end',
-      html: '<div class="marker-dot"></div>',
-      iconSize: [24, 24],
-      iconAnchor: [12, 12]
+      html: '<div class="marker-dot">D</div>',
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
     })
   }).addTo(state.map);
+  marker.bindTooltip('Destination — drag to adjust', { direction: 'top', offset: [0, -14] });
+  marker.on('dragend', (ev) => {
+    const pos = ev.target.getLatLng();
+    input.value = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`;
+    input.dataset.lat = pos.lat;
+    input.dataset.lng = pos.lng;
+    updatePinHints();
+    updateGenerateButton();
+  });
+  state.layers.endMarker = marker;
 }
 
 function updateGenerateButton() {
@@ -1449,6 +1531,9 @@ async function generateRoute(e) {
     showRouteError('Start and destination must be different points.');
     return;
   }
+
+  // Clear any previously selected state/district so it doesn't stay highlighted behind the route
+  clearSelectedRegion();
 
   const routingMode = modeSelect?.value || 'local';
   const rawBuffer = parseFloat(bufferInput?.value);
@@ -2838,6 +2923,8 @@ function clearRoute() {
   endInput.value = '';
   endInput.removeAttribute('data-lat');
   endInput.removeAttribute('data-lng');
+  exitRouteMode();
+  updatePinHints();
 
   document.getElementById('generate-route').disabled = true;
   document.getElementById('clear-route').disabled = true;
@@ -2854,106 +2941,9 @@ function clearRoute() {
 }
 
 // ============================================
-// Layer Control
+// Layer Control (removed — kept as no-op stub for callers)
 // ============================================
 function initLayerTool() {
-  const toggleBtn = document.getElementById('toggle-layers');
-  const layerTool = document.getElementById('layer-tool');
-  const closeBtn = document.getElementById('close-layers');
-
-  toggleBtn.addEventListener('click', () => {
-    state.ui.layerToolOpen = !state.ui.layerToolOpen;
-    layerTool.classList.toggle('hidden', !state.ui.layerToolOpen);
-    toggleBtn.setAttribute('aria-expanded', String(state.ui.layerToolOpen));
-
-    if (state.ui.layerToolOpen && state.ui.routeToolOpen) {
-      state.ui.routeToolOpen = false;
-      document.getElementById('route-tool').classList.add('hidden');
-      document.getElementById('toggle-route').setAttribute('aria-expanded', 'false');
-    }
-  });
-
-  closeBtn.addEventListener('click', () => {
-    state.ui.layerToolOpen = false;
-    layerTool.classList.add('hidden');
-    toggleBtn.setAttribute('aria-expanded', 'false');
-  });
-
-  document.getElementById('layer-base').addEventListener('change', (e) => {
-    if (e.target.checked) state.layers.base.addTo(state.map);
-    else state.map.removeLayer(state.layers.base);
-  });
-
-  document.getElementById('layer-forest').addEventListener('change', (e) => {
-    if (e.target.checked) state.layers.forestCover.addTo(state.map);
-    else state.map.removeLayer(state.layers.forestCover);
-  });
-
-  document.getElementById('layer-loss').addEventListener('change', (e) => {
-    if (e.target.checked) state.layers.forestLoss.addTo(state.map);
-    else state.map.removeLayer(state.layers.forestLoss);
-  });
-
-  document.getElementById('layer-states').addEventListener('change', (e) => {
-    if (e.target.checked && state.layers.states) state.layers.states.addTo(state.map);
-    else if (state.layers.states) state.map.removeLayer(state.layers.states);
-  });
-
-  document.getElementById('layer-districts').addEventListener('change', (e) => {
-    if (e.target.checked && state.layers.districts) state.layers.districts.addTo(state.map);
-    else if (state.layers.districts) state.map.removeLayer(state.layers.districts);
-  });
-
-  // Wave 3 route layer checkboxes (U3, U7)
-  PRESET_KEYS.forEach((key) => {
-    const cb = document.getElementById(ROUTE_PRESET_CONFIG[key].layerCheckboxId);
-    if (!cb) return;
-    cb.addEventListener('change', (e) => {
-      const layer = state.layers.routes[key];
-      if (!layer) return;
-      if (e.target.checked) layer.addTo(state.map);
-      else state.map.removeLayer(layer);
-    });
-  });
-
-  const forestSegCb = document.getElementById('layer-forest-segments');
-  if (forestSegCb) {
-    forestSegCb.addEventListener('change', (e) => {
-      const layer = state.layers.forestSegments;
-      if (!layer) return;
-      if (e.target.checked) {
-        layer.addTo(state.map);
-        layer.bringToFront();
-      } else {
-        state.map.removeLayer(layer);
-      }
-    });
-  }
-
-  // Detected clearings layer toggle (C1)
-  const clearingsToggle = document.getElementById('layer-clearings');
-  if (clearingsToggle) {
-    clearingsToggle.addEventListener('change', (e) => {
-      if (e.target.checked) {
-        if (state.layers.clearings) {
-          state.layers.clearings.addTo(state.map);
-        } else if (getSelectedRegionTarget() || getSelectedRegionGeometry() || state.data.lastEcoRouteCorridor) {
-          runRegionChangeDetection();
-        } else {
-          e.target.checked = false;
-          const infoDiv = document.getElementById('layer-info');
-          if (infoDiv) {
-            infoDiv.replaceChildren(
-              createEl('p', 'placeholder', 'Select a state/district or generate routes, then run Detect Clearings & Roads.')
-            );
-          }
-        }
-      } else if (state.layers.clearings) {
-        state.map.removeLayer(state.layers.clearings);
-      }
-    });
-  }
-
   setupLayerClickHandlers();
 }
 
@@ -3086,44 +3076,47 @@ function refreshLayerClickHandlers() {
 // ============================================
 // UI Initialization & Legend
 // ============================================
+function clearSelectedRegion() {
+  if (state.controllers.metrics) {
+    state.controllers.metrics.abort();
+    state.controllers.metrics = null;
+  }
+  if (state.controllers.trend) {
+    state.controllers.trend.abort();
+    state.controllers.trend = null;
+  }
+  if (state.controllers.change) {
+    state.controllers.change.abort();
+    state.controllers.change = null;
+  }
+  state.metricsRequestId++;
+  state.trendRequestId++;
+  state.changeRequestId++;
+
+  const leftPane = document.getElementById('left-pane');
+  if (leftPane) leftPane.classList.add('hidden');
+  const changePanel = document.getElementById('change-detection-panel');
+  if (changePanel) changePanel.classList.add('hidden');
+  state.ui.leftPaneOpen = false;
+  clearClearingsLayer();
+  const detectBtn = document.getElementById('detect-clearings-btn');
+  if (detectBtn) {
+    detectBtn.disabled = false;
+    detectBtn.textContent = 'Detect Clearings & Roads';
+  }
+
+  if (state.ui.selectedState) {
+    state.ui.selectedState.setStyle(stateStyle(state.ui.selectedState.feature));
+    state.ui.selectedState = null;
+  }
+  if (state.ui.selectedDistrict) {
+    state.ui.selectedDistrict.setStyle(districtStyle(state.ui.selectedDistrict.feature));
+    state.ui.selectedDistrict = null;
+  }
+}
+
 function initUI() {
-  document.getElementById('close-pane').addEventListener('click', () => {
-    if (state.controllers.metrics) {
-      state.controllers.metrics.abort();
-      state.controllers.metrics = null;
-    }
-    if (state.controllers.trend) {
-      state.controllers.trend.abort();
-      state.controllers.trend = null;
-    }
-    if (state.controllers.change) {
-      state.controllers.change.abort();
-      state.controllers.change = null;
-    }
-    state.metricsRequestId++;
-    state.trendRequestId++;
-    state.changeRequestId++;
-
-    document.getElementById('left-pane').classList.add('hidden');
-    const changePanel = document.getElementById('change-detection-panel');
-    if (changePanel) changePanel.classList.add('hidden');
-    state.ui.leftPaneOpen = false;
-    clearClearingsLayer();
-    const detectBtn = document.getElementById('detect-clearings-btn');
-    if (detectBtn) {
-      detectBtn.disabled = false;
-      detectBtn.textContent = 'Detect Clearings & Roads';
-    }
-
-    if (state.ui.selectedState) {
-      state.ui.selectedState.setStyle(stateStyle(state.ui.selectedState.feature));
-      state.ui.selectedState = null;
-    }
-    if (state.ui.selectedDistrict) {
-      state.ui.selectedDistrict.setStyle(districtStyle(state.ui.selectedDistrict.feature));
-      state.ui.selectedDistrict = null;
-    }
-  });
+  document.getElementById('close-pane').addEventListener('click', clearSelectedRegion);
 
   const detectBtn = document.getElementById('detect-clearings-btn');
   if (detectBtn) {
@@ -3176,12 +3169,12 @@ function populateLegendDropdown() {
 
   container.innerHTML = `
     <div class="legend-section">
-      <div class="legend-title">Forest Cover</div>
+      <div class="legend-title">Hansen GFC Canopy Density (2024)</div>
       <div class="legend-items-row">
-        <div class="legend-item"><span class="legend-color" style="background: #C1CEB1;"></span>Dense</div>
-        <div class="legend-item"><span class="legend-color" style="background: #D4DDC7;"></span>Moderate</div>
-        <div class="legend-item"><span class="legend-color" style="background: #E4EBDA;"></span>Sparse</div>
-        <div class="legend-item"><span class="legend-color" style="background: #F9F8F4;"></span>Non-Forest</div>
+        <div class="legend-item"><span class="legend-color" style="background: #c7e9c0;"></span>Sparse (10–30%)</div>
+        <div class="legend-item"><span class="legend-color" style="background: #74c476;"></span>Moderate (30–60%)</div>
+        <div class="legend-item"><span class="legend-color" style="background: #238b45;"></span>Dense (60–80%)</div>
+        <div class="legend-item"><span class="legend-color" style="background: #00441b;"></span>Very Dense (&gt;80%)</div>
       </div>
     </div>
     <div class="legend-section">

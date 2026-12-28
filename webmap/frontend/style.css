@@ -1424,6 +1424,12 @@ th.compare-preset-col.is-selected {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: right 240ms var(--ease);
+}
+
+/* Shift toolbar to the left of an open right pane so buttons never overlap results */
+#route-tool:not(.hidden) ~ .toolbar {
+  right: 440px;
 }
 
 .tool-btn {
@@ -1488,20 +1494,88 @@ th.compare-preset-col.is-selected {
 .loading-hint { font-size: 0.8125rem; color: var(--text-muted); text-align: center; }
 
 /* ============================================
-   ROUTE MARKERS (Leaflet divIcon)
+   ROUTE MARKERS & PIN PLACEMENT FEEDBACK
    ============================================ */
-.route-marker { display: flex; align-items: center; justify-content: center; }
+.route-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.route-marker:active { cursor: grabbing; }
 .route-marker .marker-dot {
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  border: 3px solid white;
-  box-shadow: var(--shadow-lg);
-  transition: transform 160ms var(--ease);
+  border: 2.5px solid #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 140ms var(--ease), box-shadow 140ms var(--ease);
+  animation: markerPop 180ms var(--ease);
 }
 .route-marker.start .marker-dot { background: var(--accent); }
 .route-marker.end .marker-dot { background: var(--danger); }
-.route-marker:hover .marker-dot { transform: scale(1.15); }
+.route-marker:hover .marker-dot {
+  transform: scale(1.14);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+}
+@keyframes markerPop {
+  from { transform: scale(0.5); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+.pin-mode-banner {
+  position: fixed;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(24, 24, 27, 0.92);
+  color: #fff;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+.pin-mode-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+.pin-mode-banner.placing-end .pin-mode-dot { background: var(--danger); }
+.pin-mode-kbd {
+  font-size: 0.7rem;
+  opacity: 0.72;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.route-form .input-group.placing-start input {
+  border-color: var(--accent);
+  background: rgba(45, 106, 79, 0.08);
+  box-shadow: 0 0 0 3px rgba(45, 106, 79, 0.18);
+}
+.route-form .input-group.placing-end input {
+  border-color: var(--danger);
+  background: rgba(198, 40, 40, 0.07);
+  box-shadow: 0 0 0 3px rgba(198, 40, 40, 0.16);
+}
+.route-form .input-group.placing-start .input-hint { color: var(--accent); font-weight: 500; }
+.route-form .input-group.placing-end .input-hint { color: var(--danger); font-weight: 500; }
 
 /* ============================================
    HIDDEN UTILITY
@@ -1531,6 +1605,7 @@ th.compare-preset-col.is-selected {
   .legend { left: 12px; bottom: 12px; right: 12px; white-space: normal; }
   .legend-items-row { justify-content: center; flex-direction: row; flex-wrap: wrap; }
   .toolbar { bottom: 12px; right: 12px; left: 12px; flex-direction: row; justify-content: flex-end; }
+  #route-tool:not(.hidden) ~ .toolbar { right: 12px; display: none; }
   .tool-btn { width: 44px; height: 44px; }
   .tool-btn svg { width: 20px; height: 20px; }
 }
